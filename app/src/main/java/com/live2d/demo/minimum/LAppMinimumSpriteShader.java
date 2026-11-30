@@ -1,6 +1,7 @@
 package com.live2d.demo.minimum;
 
 import android.opengl.GLES20;
+import android.util.Log;
 import com.live2d.demo.LAppDefine;
 import java.nio.charset.StandardCharsets;
 
@@ -8,6 +9,7 @@ import java.nio.charset.StandardCharsets;
  * Holds OpenGL ES 2.0 sprite shader program for LAppMinimumSprite.
  */
 public class LAppMinimumSpriteShader implements AutoCloseable {
+    private static final String TAG = "Live2DSpriteShader";
 
     private static final String FALLBACK_VERT_SHADER =
         "attribute vec4 position;\n" +
@@ -68,6 +70,7 @@ public class LAppMinimumSpriteShader implements AutoCloseable {
         GLES20.glDeleteShader(fragmentShaderId);
 
         if (linkStatus[0] == 0) {
+            Log.e(TAG, "Shader program link failed: " + GLES20.glGetProgramInfoLog(id));
             GLES20.glDeleteProgram(id);
             return 0;
         }
@@ -81,7 +84,10 @@ public class LAppMinimumSpriteShader implements AutoCloseable {
             : fallbackSource;
 
         int shaderId = GLES20.glCreateShader(shaderType);
-        if (shaderId == 0) return 0;
+        if (shaderId == 0) {
+            Log.e(TAG, "glCreateShader returned 0 for " + fileName);
+            return 0;
+        }
 
         GLES20.glShaderSource(shaderId, source);
         GLES20.glCompileShader(shaderId);
@@ -89,6 +95,7 @@ public class LAppMinimumSpriteShader implements AutoCloseable {
         int[] compileStatus = new int[1];
         GLES20.glGetShaderiv(shaderId, GLES20.GL_COMPILE_STATUS, compileStatus, 0);
         if (compileStatus[0] == 0) {
+            Log.e(TAG, "Shader compile failed (" + fileName + "): " + GLES20.glGetShaderInfoLog(shaderId));
             GLES20.glDeleteShader(shaderId);
             return 0;
         }

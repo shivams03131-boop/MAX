@@ -7,7 +7,7 @@
 
 package com.live2d.demo.minimum;
 
-import android.app.Activity;
+import android.content.Context;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -38,16 +38,19 @@ public class LAppMinimumTextureManager {
             }
         }
 
-        Activity activity = LAppMinimumDelegate.getInstance().getActivity();
-        if (activity == null) {
+        Context context = LAppMinimumDelegate.getInstance().getContext();
+        if (context == null) {
+            Log.e(TAG, "Cannot load texture " + filePath + ": Context is null");
             return null;
         }
 
-        AssetManager assetManager = activity.getAssets();
+        AssetManager assetManager = context.getAssets();
         Bitmap bitmap = null;
         try (InputStream stream = assetManager.open(filePath)) {
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inPremultiplied = LAppDefine.PREMULTIPLIED_ALPHA_ENABLE;
+            options.inScaled = false;
+            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
             bitmap = BitmapFactory.decodeStream(stream, null, options);
         } catch (IOException e) {
             Log.e(TAG, "Missing texture file: " + filePath, e);
@@ -62,12 +65,27 @@ public class LAppMinimumTextureManager {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         int[] textureId = new int[1];
         GLES20.glGenTextures(1, textureId, 0);
+        if (textureId[0] == 0) {
+            Log.e(TAG, "glGenTextures failed for " + filePath + ", glError=0x" + Integer.toHexString(GLES20.glGetError()));
+            bitmap.recycle();
+            return null;
+        }
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId[0]);
 
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0);
-
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR);
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0);
+        GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
+
+        int glError = GLES20.glGetError();
+        if (glError != GLES20.GL_NO_ERROR) {
+            Log.e(TAG, "OpenGL error 0x" + Integer.toHexString(glError) + " uploading/generating mipmaps for " + filePath);
+        } else {
+            Log.i(TAG, "Loaded Live2D texture: " + filePath + " id=" + textureId[0] + " (" + bitmap.getWidth() + "x" + bitmap.getHeight() + ")");
+        }
 
         TextureInfo textureInfo = new TextureInfo();
         textureInfo.filePath = filePath;

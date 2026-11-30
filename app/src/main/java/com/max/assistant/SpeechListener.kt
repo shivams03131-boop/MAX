@@ -1,11 +1,14 @@
 package com.max.assistant
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import androidx.core.content.ContextCompat
 
 /**
  * Hindi, English, and Hinglish speech recognition wrapper.
@@ -27,6 +30,8 @@ class SpeechListener(
 
     private var recognizer: SpeechRecognizer? = null
     private var isListeningActive = false
+    private var lastPartialText: String? = null
+    private var speechStarted = false
 
     /** "hi-IN" = Hindi + Hinglish. "en-IN" = Indian/General English. */
     var language: String = "hi-IN"
@@ -39,6 +44,17 @@ class SpeechListener(
     fun isHindiSelected(): Boolean = language.startsWith("hi")
 
     fun start() {
+        val hasMicPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMicPermission) {
+            val info = mapSpeechError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, isHindiSelected())
+            onStatus("error:permission")
+            onErrorInfo(info)
+            return
+        }
+
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             val info = SpeechErrorInfo(
                 code = -1,
@@ -55,10 +71,15 @@ class SpeechListener(
         }
         stop()
         isListeningActive = true
+        lastPartialText = null
+        speechStarted = false
         recognizer = SpeechRecognizer.createSpeechRecognizer(context).also { r ->
             r.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) = onStatus("listening")
-                override fun onBeginningOfSpeech() = onStatus("hearing")
+                override fun onBeginningOfSpeech() {
+                    speechStarted = true
+                    onStatus("hearing")
+                }
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() = onStatus("processing")
@@ -66,18 +87,33 @@ class SpeechListener(
 
                 override fun onError(error: Int) {
                     isListeningActive = false
+                    val recovered = lastPartialText?.takeIf {
+                        speechStarted &&
+                            it.length >= 2 &&
+                            (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                    }
+                    lastPartialText = null
+                    if (recovered != null) {
+                        onFinal(recovered)
+                        return
+                    }
                     val info = mapSpeechError(error, isHindiSelected())
                     onStatus("error:$error")
                     onErrorInfo(info)
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
-                    first(partialResults)?.let(onPartial)
+                    first(partialResults)?.let { partial ->
+                        lastPartialText = partial
+                        onPartial(partial)
+                    }
                 }
 
                 override fun onResults(results: Bundle?) {
                     isListeningActive = false
-                    val resultText = first(results)
+                    val resultText = first(results) ?: lastPartialText?.takeIf { speechStarted && it.length >= 2 }
+                    lastPartialText = null
                     if (resultText != null) {
                         onFinal(resultText)
                     } else {
@@ -99,6 +135,9 @@ class SpeechListener(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
         }
         try {
             recognizer?.startListening(intent)
@@ -117,6 +156,8 @@ class SpeechListener(
 
     fun stop() {
         isListeningActive = false
+        lastPartialText = null
+        speechStarted = false
         try {
             recognizer?.cancel()
             recognizer?.destroy()

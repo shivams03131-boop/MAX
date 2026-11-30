@@ -7,6 +7,7 @@
 package com.live2d.demo.minimum;
 
 import android.app.Activity;
+import android.content.Context;
 import android.util.Log;
 import com.live2d.demo.LAppDefine;
 import com.live2d.sdk.cubism.core.ICubismLogger;
@@ -49,11 +50,19 @@ public class LAppMinimumPal {
     }
 
     public static byte[] loadFileAsBytes(final String path) {
-        Activity activity = LAppMinimumDelegate.getInstance().getActivity();
-        if (activity == null || path == null || path.isEmpty()) {
+        return loadFileAsBytes(LAppMinimumDelegate.getInstance().getContext(), path);
+    }
+
+    public static byte[] loadFileAsBytes(final Context context, final String path) {
+        if (path == null || path.isEmpty()) {
+            Log.e(TAG, "loadFileAsBytes called with empty asset path");
             return new byte[0];
         }
-        try (InputStream fileData = activity.getAssets().open(path);
+        if (context == null) {
+            Log.e(TAG, "Failed to load asset (Context is null): " + path);
+            return new byte[0];
+        }
+        try (InputStream fileData = context.getAssets().open(path);
              ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[4096];
             int read;
@@ -62,9 +71,7 @@ public class LAppMinimumPal {
             }
             return out.toByteArray();
         } catch (IOException e) {
-            if (LAppDefine.DEBUG_LOG_ENABLE) {
-                Log.e(TAG, "Failed to load asset: " + path, e);
-            }
+            Log.e(TAG, "Failed to load asset: " + path, e);
             return new byte[0];
         }
     }

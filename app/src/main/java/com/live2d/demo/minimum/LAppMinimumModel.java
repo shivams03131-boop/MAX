@@ -78,6 +78,7 @@ public class LAppMinimumModel extends CubismUserModel {
         setupRenderer(renderer);
         setupTextures();
         isInitialized(true);
+        Log.i(TAG, "Haru initialized: expressions=" + expressions.size() + ", textures=" + modelSetting.getTextureCount());
     }
 
     public void deleteModel() {
@@ -345,8 +346,11 @@ public class LAppMinimumModel extends CubismUserModel {
                 return false;
             }
             loadModel(buffer, LAppDefine.MOC_CONSISTENCY_VALIDATION_ENABLE);
+        } else {
+            Log.e(TAG, "No moc3 filename declared in " + model3JsonPath);
         }
         if (model == null) {
+            Log.e(TAG, "CubismUserModel.loadModel produced null model for " + mocFile);
             return false;
         }
 
@@ -504,21 +508,28 @@ public class LAppMinimumModel extends CubismUserModel {
     private void setupTextures() {
         LAppMinimumTextureManager textureManager = LAppMinimumDelegate.getInstance().getTextureManager();
         if (textureManager == null || getRenderer() == null) {
+            Log.e(TAG, "Cannot setup textures: textureManager=" + textureManager + ", renderer=" + getRenderer());
             return;
         }
+        int loadedCount = 0;
         for (int modelTextureNumber = 0; modelTextureNumber < modelSetting.getTextureCount(); modelTextureNumber++) {
             String textureFile = modelSetting.getTextureFileName(modelTextureNumber);
             if (textureFile == null || textureFile.isEmpty()) {
+                Log.w(TAG, "Empty texture filename at index " + modelTextureNumber);
                 continue;
             }
             String texturePath = modelHomeDirectory + textureFile;
             LAppMinimumTextureManager.TextureInfo texture = textureManager.createTextureFromPngFile(texturePath);
-            if (texture == null) {
-                Log.e(TAG, "Skipping missing texture: " + texturePath);
+            if (texture == null || texture.id == 0) {
+                Log.e(TAG, "Skipping missing/invalid texture: " + texturePath);
                 continue;
             }
             ((CubismRendererAndroid) getRenderer()).bindTexture(modelTextureNumber, texture.id);
             ((CubismRendererAndroid) getRenderer()).isPremultipliedAlpha(LAppDefine.PREMULTIPLIED_ALPHA_ENABLE);
+            loadedCount++;
+        }
+        if (loadedCount == 0) {
+            Log.e(TAG, "Zero textures bound for Haru! Check Haru.2048 assets and OpenGL context.");
         }
     }
 

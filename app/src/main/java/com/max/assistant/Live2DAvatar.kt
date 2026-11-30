@@ -21,6 +21,7 @@ object Live2DHost {
 
     @SuppressLint("ClickableViewAccessibility")
     fun getOrCreate(ctx: Context): Live2DTextureView {
+        LAppMinimumDelegate.getInstance().setContext(ctx)
         view?.let { existing ->
             if (existing.context === ctx) return existing
         }

@@ -7,10 +7,12 @@
 
 package com.live2d.demo.minimum;
 
+import android.util.Log;
 import com.live2d.sdk.cubism.framework.math.CubismMatrix44;
 import com.live2d.sdk.cubism.framework.rendering.android.CubismOffscreenManagerAndroid;
 
 public class LAppMinimumLive2DManager {
+    private static final String TAG = "Live2DManager";
     public static boolean hasInstance() {
         return s_instance != null;
     }
@@ -37,6 +39,9 @@ public class LAppMinimumLive2DManager {
         String dir = modelDirectoryName + "/";
         model = new LAppMinimumModel(dir);
         model.loadAssets(dir, modelDirectoryName + ".model3.json");
+        if (model.getModel() == null) {
+            Log.e(TAG, "Model load failed for directory: " + modelDirectoryName);
+        }
     }
 
     public void onUpdate() {
@@ -63,10 +68,6 @@ public class LAppMinimumLive2DManager {
         } else {
             model.getModelMatrix().setHeight(2.0f);
             projection.scale(1.0f / aspectRatio, 1.0f);
-        }
-
-        if (viewMatrix != null) {
-            viewMatrix.multiplyByMatrix(projection);
         }
 
         LAppMinimumView view = LAppMinimumDelegate.getInstance().getView();
@@ -108,6 +109,5 @@ public class LAppMinimumLive2DManager {
     }
 
     private LAppMinimumModel model;
-    private final CubismMatrix44 viewMatrix = CubismMatrix44.create();
     private final CubismMatrix44 projection = CubismMatrix44.create();
 }

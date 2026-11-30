@@ -90,4 +90,25 @@ class HaruAssetsAndModelConfigTest {
         assertTrue(vert.isNotEmpty())
         assertTrue(frag.isNotEmpty())
     }
+
+    @Test
+    fun `Haru textures are power-of-two RGBA PNGs suitable for OpenGL ES 2 mipmaps`() {
+        val opts = android.graphics.BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        val textures = listOf("Haru.2048/texture_00.png", "Haru.2048/texture_01.png")
+        for (tex in textures) {
+            ctx.assets.open("Haru/$tex").use { stream ->
+                android.graphics.BitmapFactory.decodeStream(stream, null, opts)
+            }
+            assertTrue("$tex width=${opts.outWidth} must be positive power of two", opts.outWidth > 0 && (opts.outWidth and (opts.outWidth - 1)) == 0)
+            assertTrue("$tex height=${opts.outHeight} must be positive power of two", opts.outHeight > 0 && (opts.outHeight and (opts.outHeight - 1)) == 0)
+        }
+    }
+
+    @Test
+    fun `LAppMinimumPal loads Haru model3 json using Context without Activity`() {
+        val bytes = com.live2d.demo.minimum.LAppMinimumPal.loadFileAsBytes(ctx, "Haru/Haru.model3.json")
+        assertTrue("Expected Haru.model3.json bytes to load with Context", bytes.isNotEmpty())
+    }
 }

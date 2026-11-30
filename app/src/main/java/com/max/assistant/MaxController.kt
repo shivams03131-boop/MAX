@@ -59,6 +59,7 @@ object MaxController {
     private var postSpeechEmotion: HaruState = HaruState.IDLE
     private var emotionResetJob: Job? = null
     private var waveJob: Job? = null
+    private var aiJob: Job? = null
 
     // Duplicate command suppression & bounded retry backoff
     private var lastCommandNormalized: String = ""
@@ -72,7 +73,7 @@ object MaxController {
         if (ready) return
         ready = true
         app = ctx.applicationContext
-        brain = GeminiBrain()
+        brain = GeminiBrain(context = app)
 
         voice = MaxVoice(
             app,
@@ -211,11 +212,13 @@ object MaxController {
     fun listenOnce() {
         if (!ready) return
         emotionResetJob?.cancel()
+        aiJob?.cancel()
         consecutiveSpeechErrors = 0
         voice.stop()
         manual = true
         _uiState.update {
             it.copy(
+                isLoadingAi = false,
                 errorMessage = null,
                 canRetrySpeech = false,
                 haruState = HaruState.LISTENING
@@ -243,9 +246,10 @@ object MaxController {
         if (on) {
             speech.start()
         } else {
+            aiJob?.cancel()
             speech.stop()
             if (!speaking) {
-                _uiState.update { it.copy(haruState = HaruState.IDLE) }
+                _uiState.update { it.copy(isLoadingAi = false, haruState = HaruState.IDLE) }
             }
         }
     }
@@ -427,6 +431,7 @@ object MaxController {
     }
 
     private fun askGemini(prompt: String, initialState: HaruState) {
+        aiJob?.cancel()
         _uiState.update {
             it.copy(
                 haruState = initialState,
@@ -435,7 +440,7 @@ object MaxController {
                 errorMessage = null
             )
         }
-        scope.launch {
+        aiJob = scope.launch {
             when (
                 val result = brain.ask(prompt) { partial ->
                     _uiState.update { it.copy(reply = partial) }

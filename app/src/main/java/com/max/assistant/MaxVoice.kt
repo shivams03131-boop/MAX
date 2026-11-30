@@ -55,6 +55,7 @@ class MaxVoice(
     private val prefs = ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val tts = TextToSpeech(ctx.applicationContext, this)
     private var ready = false
+    private var initFailed = false
     private var pendingText: String? = null
     private var settings = loadSavedSettings(prefs)
     private var report = VoiceAvailabilityReport()
@@ -70,13 +71,19 @@ class MaxVoice(
 
     override fun onInit(status: Int) {
         ready = status == TextToSpeech.SUCCESS
+        initFailed = !ready
         if (!ready) {
+            pendingText = null
+            MaxAvatarBridge.onSpeechEnded()
             report = VoiceAvailabilityReport(
                 ready = false,
                 hindi = LanguageVoiceStatus(false, false, "", "TTS engine unavailable"),
                 english = LanguageVoiceStatus(false, false, "", "TTS engine unavailable")
             )
-            main.post { onReportUpdated(report) }
+            main.post {
+                onReportUpdated(report)
+                onDone()
+            }
             return
         }
 
@@ -194,7 +201,12 @@ class MaxVoice(
         val clean = text.trim()
         if (clean.isEmpty()) return
         if (!ready) {
-            pendingText = clean
+            if (initFailed) {
+                MaxAvatarBridge.onSpeechEnded()
+                main.post(onDone)
+            } else {
+                pendingText = clean
+            }
             return
         }
 
@@ -212,7 +224,12 @@ class MaxVoice(
         val uid = "max_${System.nanoTime()}"
         activeUtteranceId = uid
         activeText = clean
-        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uid)
+        val status = tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uid)
+        if (status != TextToSpeech.SUCCESS) {
+            activeText = ""
+            MaxAvatarBridge.onSpeechEnded()
+            main.post(onDone)
+        }
     }
 
     fun stop() {
