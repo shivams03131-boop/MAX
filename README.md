@@ -16,4 +16,4 @@ MAX is a bilingual (Hindi, Hinglish, and English) Android voice assistant built 
 - Optionally enable **MAX Notification Reader** in Android **Notification Access Settings** to ask MAX to read notifications.
 
 ## GitHub Actions APK Build
-The workflow at `.github/workflows/build.yml` runs `:app:testDebugUnitTest` and `:app:assembleDebug` on every push or manual `workflow_dispatch` trigger and uploads `app-debug.apk` as a downloadable artifact.
+The workflow at `.github/workflows/build.yml` runs `:app:testDebugUnitTest` and `:app:assembleDebug` on every push or manual `workflow_dispatch` trigger and uploads `app-debug.apk` as a downloadable artifact. If `app/google-services.json` is not committed to your repository, add its contents as a GitHub Actions repository secret named `GOOGLE_SERVICES_JSON` (raw JSON) or `GOOGLE_SERVICES_JSON_BASE64` (base64-encoded).

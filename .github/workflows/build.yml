@@ -71,10 +71,13 @@ jobs:
 
       - name: Verify google-services.json presence
         run: |
-          if [ ! -f app/google-services.json ] && [ -n "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" ]; then
-            printf '%s' "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | base64 -d > app/google-services.json
+          echo "Checking Firebase config in workspace: $(pwd) (branch: ${GITHUB_REF_NAME:-unknown})"
+          if [ ! -s app/google-services.json ]; then
+            echo "::error::Missing or empty app/google-services.json in $(pwd). Commit and push app/google-services.json to enable the Google Services Gradle plugin."
+            ls -la app/ || true
+            exit 1
           fi
-          test -f app/google-services.json
+          echo "Found app/google-services.json."
 
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
