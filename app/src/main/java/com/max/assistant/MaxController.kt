@@ -1,0 +1,493 @@
+package com.max.assistant
+
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * Coordinates speech recognition, wake-word gating, Android command routing,
+ * Gemini AI responses, female Hindi/English TTS, and Haru's animation state machine.
+ */
+object MaxController {
+
+    data class PendingCall(
+        val displayName: String,
+        val number: String
+    )
+
+    data class UiState(
+        val haruState: HaruState = HaruState.IDLE,
+        val waving: Boolean = false,
+        val heard: String = "",
+        val reply: String = "",
+        val isLoadingAi: Boolean = false,
+        val errorMessage: String? = null,
+        val canRetrySpeech: Boolean = false,
+        val conversationOn: Boolean = false,
+        val wakeWordOn: Boolean = true,
+        val langLabel: String = "हिंदी",
+        val pendingCall: PendingCall? = null,
+        val needsNotificationAccess: Boolean = false,
+        val voiceSettings: MaxVoice.VoiceSettings = MaxVoice.VoiceSettings(),
+        val voiceReport: MaxVoice.VoiceAvailabilityReport = MaxVoice.VoiceAvailabilityReport()
+    )
+
+    private val _uiState = MutableStateFlow(UiState())
+    val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    private lateinit var app: Context
+    private lateinit var speech: SpeechListener
+    private lateinit var voice: MaxVoice
+    private lateinit var brain: GeminiBrain
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    private var ready = false
+    private var greeted = false
+    private var speaking = false
+    private var manual = false
+    private var awaitingCommand = false
+    private var postSpeechEmotion: HaruState = HaruState.IDLE
+    private var emotionResetJob: Job? = null
+    private var waveJob: Job? = null
+
+    // Duplicate command suppression & bounded retry backoff
+    private var lastCommandNormalized: String = ""
+    private var lastCommandTimestampMs: Long = 0L
+    private var consecutiveSpeechErrors: Int = 0
+
+    private val wakeWords = listOf("max", "मैक्स", "मेक्स", "मैक्क्स", "macs", "mex")
+    private val fillers = listOf("hey", "hi", "ok", "okay", "हे", "हाय", "ओके", "ए")
+
+    fun init(ctx: Context) {
+        if (ready) return
+        ready = true
+        app = ctx.applicationContext
+        brain = GeminiBrain()
+
+        voice = MaxVoice(
+            app,
+            onStart = {
+                speaking = true
+                emotionResetJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        haruState = HaruState.SPEAKING,
+                        isLoadingAi = false
+                    )
+                }
+            },
+            onDone = {
+                speaking = false
+                val targetState = postSpeechEmotion
+                postSpeechEmotion = HaruState.IDLE
+                _uiState.update { it.copy(haruState = targetState) }
+                if (targetState != HaruState.IDLE) {
+                    scheduleReturnToIdle()
+                }
+                relisten(350)
+            },
+            onReportUpdated = { report ->
+                _uiState.update { it.copy(voiceReport = report) }
+            }
+        )
+        _uiState.update { it.copy(voiceSettings = voice.getSettings()) }
+
+        speech = SpeechListener(
+            app,
+            onPartial = { partial ->
+                if (!gated()) {
+                    _uiState.update { it.copy(heard = partial) }
+                }
+            },
+            onFinal = { finalText ->
+                consecutiveSpeechErrors = 0
+                _uiState.update { it.copy(errorMessage = null, canRetrySpeech = false) }
+                handle(finalText)
+            },
+            onStatus = { status ->
+                when (status) {
+                    "listening", "hearing" -> {
+                        if (!gated() && !speaking) {
+                            emotionResetJob?.cancel()
+                            _uiState.update {
+                                it.copy(
+                                    haruState = HaruState.LISTENING,
+                                    errorMessage = null,
+                                    canRetrySpeech = false
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            onErrorInfo = { info ->
+                if (!speaking) {
+                    _uiState.update {
+                        it.copy(
+                            haruState = if (_uiState.value.conversationOn) HaruState.IDLE else HaruState.ERROR,
+                            errorMessage = if (_uiState.value.conversationOn) null else info.message,
+                            canRetrySpeech = info.isRetryable
+                        )
+                    }
+                }
+                if (info.isPermissionError) {
+                    setConversation(false)
+                } else if (_uiState.value.conversationOn && info.isRetryable) {
+                    consecutiveSpeechErrors++
+                    if (consecutiveSpeechErrors <= MAX_AUTO_RETRIES) {
+                        val backoff = (700L * consecutiveSpeechErrors).coerceAtMost(3500L)
+                        relisten(backoff)
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                errorMessage = info.message,
+                                canRetrySpeech = true
+                            )
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private fun scheduleReturnToIdle(delayMs: Long = 1800L) {
+        emotionResetJob?.cancel()
+        emotionResetJob = scope.launch {
+            delay(delayMs)
+            val cur = _uiState.value.haruState
+            if (!speaking && cur != HaruState.LISTENING && cur != HaruState.THINKING) {
+                _uiState.update { it.copy(haruState = HaruState.IDLE) }
+            }
+        }
+    }
+
+    /** True while MAX waits silently for its wake word in Always-Listen mode. */
+    private fun gated(): Boolean {
+        val state = _uiState.value
+        return state.conversationOn && state.wakeWordOn && !manual && !awaitingCommand
+    }
+
+    private fun relisten(delayMs: Long = 300) {
+        if (!_uiState.value.conversationOn) return
+        scope.launch {
+            delay(delayMs)
+            if (_uiState.value.conversationOn && !speaking) {
+                speech.start()
+            }
+        }
+    }
+
+    fun greetIfNeeded() {
+        if (greeted) return
+        greeted = true
+        greet()
+    }
+
+    fun greet() {
+        wave()
+        postSpeechEmotion = HaruState.HAPPY
+        say("हाय! मैं मैक्स हूँ। बताइए, मैं आपकी क्या मदद करूँ?")
+    }
+
+    fun wave() {
+        waveJob?.cancel()
+        _uiState.update { it.copy(waving = true, haruState = HaruState.GREETING) }
+        waveJob = scope.launch {
+            delay(2800)
+            _uiState.update { it.copy(waving = false) }
+        }
+    }
+
+    fun listenOnce() {
+        if (!ready) return
+        emotionResetJob?.cancel()
+        consecutiveSpeechErrors = 0
+        voice.stop()
+        manual = true
+        _uiState.update {
+            it.copy(
+                errorMessage = null,
+                canRetrySpeech = false,
+                haruState = HaruState.LISTENING
+            )
+        }
+        speech.start()
+    }
+
+    fun retryListening() {
+        listenOnce()
+    }
+
+    fun setConversation(on: Boolean) {
+        if (!ready) return
+        _uiState.update {
+            it.copy(
+                conversationOn = on,
+                errorMessage = null,
+                canRetrySpeech = false
+            )
+        }
+        awaitingCommand = false
+        manual = false
+        consecutiveSpeechErrors = 0
+        if (on) {
+            speech.start()
+        } else {
+            speech.stop()
+            if (!speaking) {
+                _uiState.update { it.copy(haruState = HaruState.IDLE) }
+            }
+        }
+    }
+
+    fun toggleWakeWord() {
+        awaitingCommand = false
+        _uiState.update { it.copy(wakeWordOn = !it.wakeWordOn) }
+    }
+
+    fun toggleLanguage() {
+        if (!ready) return
+        speech.toggleLanguage()
+        val label = if (speech.isHindiSelected()) "हिंदी" else "English"
+        _uiState.update { it.copy(langLabel = label) }
+    }
+
+    fun updateVoiceSettings(settings: MaxVoice.VoiceSettings) {
+        if (!ready) return
+        voice.updateSettings(settings)
+        _uiState.update { it.copy(voiceSettings = voice.getSettings()) }
+    }
+
+    fun testHindiVoice() {
+        if (!ready) return
+        postSpeechEmotion = HaruState.HAPPY
+        say("नमस्ते! मेरी हिंदी आवाज़ कैसी लग रही है?")
+    }
+
+    fun testEnglishVoice() {
+        if (!ready) return
+        postSpeechEmotion = HaruState.HAPPY
+        say("Hello! Here is a quick test of my English voice.")
+    }
+
+    fun confirmPendingCall() {
+        val pending = _uiState.value.pendingCall ?: return
+        _uiState.update { it.copy(pendingCall = null) }
+        val isHindi = speech.isHindiSelected()
+        val launched = PhoneActions.executeConfirmedCall(app, pending.number)
+        if (launched) {
+            postSpeechEmotion = HaruState.HAPPY
+            say(
+                if (isHindi) "${pending.displayName} को कॉल लगा रही हूँ।"
+                else "Calling ${pending.displayName}."
+            )
+        } else {
+            postSpeechEmotion = HaruState.SAD
+            say(
+                if (isHindi) "कॉल शुरू नहीं हो सकी। कृपया कॉल अनुमति जांचें।"
+                else "I couldn't start the call. Please check phone permission."
+            )
+        }
+    }
+
+    fun cancelPendingCall() {
+        if (_uiState.value.pendingCall == null) return
+        _uiState.update { it.copy(pendingCall = null) }
+        postSpeechEmotion = HaruState.IDLE
+        say(
+            if (speech.isHindiSelected()) "ठीक है, कॉल रद्द कर दी।"
+            else "Okay, call cancelled."
+        )
+    }
+
+    fun openNotificationListenerSettings(ctx: Context) {
+        _uiState.update { it.copy(needsNotificationAccess = false) }
+        ctx.startActivity(
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    fun dismissNotificationAccessPrompt() {
+        _uiState.update { it.copy(needsNotificationAccess = false) }
+    }
+
+    fun notifyMicPermissionMissing() {
+        if (!ready) return
+        val msg = if (speech.isHindiSelected()) {
+            app.getString(R.string.mic_permission_needed_hi)
+        } else {
+            app.getString(R.string.mic_permission_needed_en)
+        }
+        postSpeechEmotion = HaruState.SAD
+        _uiState.update { it.copy(errorMessage = msg, canRetrySpeech = true) }
+        say(msg)
+    }
+
+    private fun handle(text: String) {
+        var command = text.trim()
+
+        // If awaiting yes/no confirmation for an outgoing phone call
+        if (_uiState.value.pendingCall != null) {
+            val lower = command.lowercase()
+            when {
+                isAffirmative(lower) -> {
+                    _uiState.update { it.copy(heard = text) }
+                    confirmPendingCall()
+                    return
+                }
+                isNegative(lower) -> {
+                    _uiState.update { it.copy(heard = text) }
+                    cancelPendingCall()
+                    return
+                }
+            }
+        }
+
+        if (gated()) {
+            val lower = command.lowercase()
+            val hit = wakeWords.firstOrNull { lower.contains(it) }
+            if (hit == null) {
+                relisten()
+                return
+            }
+            command = stripWakeWord(lower, hit)
+            if (command.isBlank()) {
+                awaitingCommand = true
+                _uiState.update { it.copy(heard = text) }
+                wave()
+                postSpeechEmotion = HaruState.LISTENING
+                say("हाँ, बोलिए?")
+                return
+            }
+        }
+
+        manual = false
+        awaitingCommand = false
+
+        // Duplicate command prevention within short window
+        val normalized = normalizeForDedup(command)
+        val nowMs = System.currentTimeMillis()
+        if (normalized.isNotEmpty() &&
+            normalized == lastCommandNormalized &&
+            (nowMs - lastCommandTimestampMs) < DUPLICATE_WINDOW_MS
+        ) {
+            relisten()
+            return
+        }
+        lastCommandNormalized = normalized
+        lastCommandTimestampMs = nowMs
+
+        _uiState.update {
+            it.copy(
+                heard = text,
+                errorMessage = null,
+                canRetrySpeech = false
+            )
+        }
+
+        when (val outcome = CommandRouter.handle(app, command)) {
+            is CommandRouter.CommandOutcome.Handled -> {
+                postSpeechEmotion = outcome.emotion
+                say(outcome.reply)
+            }
+            is CommandRouter.CommandOutcome.NeedsCallConfirmation -> {
+                _uiState.update {
+                    it.copy(
+                        pendingCall = PendingCall(outcome.displayName, outcome.number),
+                        needsNotificationAccess = false
+                    )
+                }
+                postSpeechEmotion = HaruState.LISTENING
+                say(outcome.prompt)
+            }
+            is CommandRouter.CommandOutcome.NeedsNotificationAccess -> {
+                _uiState.update { it.copy(needsNotificationAccess = true) }
+                postSpeechEmotion = HaruState.SAD
+                say(outcome.prompt)
+            }
+            is CommandRouter.CommandOutcome.Greeting -> {
+                wave()
+                askGemini(outcome.cleanText, initialState = HaruState.GREETING)
+            }
+            CommandRouter.CommandOutcome.NotACommand -> {
+                askGemini(command, initialState = HaruState.THINKING)
+            }
+        }
+    }
+
+    private fun askGemini(prompt: String, initialState: HaruState) {
+        _uiState.update {
+            it.copy(
+                haruState = initialState,
+                isLoadingAi = true,
+                reply = "",
+                errorMessage = null
+            )
+        }
+        scope.launch {
+            when (
+                val result = brain.ask(prompt) { partial ->
+                    _uiState.update { it.copy(reply = partial) }
+                }
+            ) {
+                is GeminiBrain.Result.Success -> {
+                    _uiState.update { it.copy(isLoadingAi = false) }
+                    postSpeechEmotion = result.emotion
+                    say(result.reply)
+                }
+                is GeminiBrain.Result.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingAi = false,
+                            haruState = HaruState.ERROR,
+                            errorMessage = result.message,
+                            canRetrySpeech = true
+                        )
+                    }
+                    postSpeechEmotion = HaruState.ERROR
+                    say(result.message)
+                }
+            }
+        }
+    }
+
+    private fun stripWakeWord(lower: String, hit: String): String {
+        var s = lower.replace(hit, " ")
+        fillers.forEach { f ->
+            s = s.replace(Regex("(^|\\s)${Regex.escape(f)}(\\s|$)"), " ")
+        }
+        return s.trim(' ', ',', '.', '!', '?', '।')
+    }
+
+    private fun say(text: String) {
+        _uiState.update { it.copy(reply = text) }
+        voice.speak(text)
+    }
+
+    private const val DUPLICATE_WINDOW_MS = 2500L
+    private const val MAX_AUTO_RETRIES = 4
+
+    internal fun normalizeForDedup(text: String): String =
+        text.lowercase().replace(Regex("\\s+"), " ").trim(' ', '.', ',', '?', '!', '।')
+
+    internal fun isAffirmative(lower: String): Boolean = listOf(
+        "yes", "yeah", "yep", "confirm", "do it", "call",
+        "हाँ", "हां", "haan", "ha", "जी", "करो", "लगाओ", "karo", "lagao"
+    ).any { lower == it || lower.contains(" $it") || lower.startsWith("$it ") }
+
+    internal fun isNegative(lower: String): Boolean = listOf(
+        "no", "nope", "cancel", "stop", "don't",
+        "नहीं", "ना", "nahi", "na", "mat", "रद्द", "बंद"
+    ).any { lower == it || lower.contains(" $it") || lower.startsWith("$it ") }
+}

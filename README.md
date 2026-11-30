@@ -1,1 +1,19 @@
-# MAX
+# MAX (Android Voice Assistant)
+
+MAX is a bilingual (Hindi, Hinglish, and English) Android voice assistant built with Kotlin, Jetpack Compose, Material Design 3, Google Gemini via Firebase AI Logic, and the Live2D Cubism SDK (Haru avatar).
+
+## Features
+- **Live2D Haru Avatar & State Machine**: Uses the full `app/src/main/assets/Haru/` character assets (`Haru.model3.json`, `Haru.moc3`, physics, pose, expressions `F01..F08`, and `Idle` / `TapBody` motions) synchronized with `HaruState` (`IDLE`, `LISTENING`, `THINKING`, `SPEAKING`, `HAPPY`, `SAD`, `GREETING`, `ERROR`).
+- **Voice-Synchronized Lip-Sync**: Real-time TTS `UtteranceProgressListener.onRangeStart` drives `MaxAvatarBridge` mouth openness and smoothly closes Haru's mouth when speech ends.
+- **Google Gemini AI (`GeminiBrain`)**: Powered by Firebase AI Logic (`gemini-3.8-flash`) with Firebase App Check, streaming replies, multi-turn conversational history, and structured error/timeout handling.
+- **Female Hindi + English Voice (`MaxVoice`)**: Automatic language selection, customizable speech rate/pitch, honest device female voice detection, and Voice Settings sheet.
+- **Voice Recognition & Phone Control**: Hindi/English/Hinglish recognition (`SpeechListener`), wake-word mode (`ListenService`), app launching, camera/settings/contacts/alarm intents, media controls, confirmation-gated phone calls, accessibility actions (`MaxAccessibilityService`), and explicit user-permitted notification reading (`MaxNotificationListenerService`).
+
+## Configuration & Permissions
+- Gemini runs through Firebase AI Logic (`app/google-services.json` + Firebase App Check)—no client-side API key is stored in the repository or APK.
+- Grant Microphone, Contacts, and Phone permissions in the app when prompted.
+- Enable **MAX** in Android **Accessibility Settings** for screen gestures and background app launching.
+- Optionally enable **MAX Notification Reader** in Android **Notification Access Settings** to ask MAX to read notifications.
+
+## GitHub Actions APK Build
+The workflow at `.github/workflows/build.yml` runs `:app:testDebugUnitTest` and `:app:assembleDebug` on every push or manual `workflow_dispatch` trigger and uploads `app-debug.apk` as a downloadable artifact.

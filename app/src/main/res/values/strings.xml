@@ -1,0 +1,51 @@
+<resources>
+    <string name="app_name">MAX</string>
+    <string name="accessibility_desc">MAX आपकी आवाज़ के कमांड से स्क्रीन पर लाइक, स्क्रॉल और बैक जैसे काम करता है।</string>
+    <string name="notification_listener_label">MAX Notification Reader</string>
+
+    <string name="status_idle">तैयार</string>
+    <string name="status_listening">सुन रही हूँ…</string>
+    <string name="status_thinking">सोच रही हूँ…</string>
+    <string name="status_speaking">बोल रही हूँ…</string>
+    <string name="status_happy">खुश हूँ</string>
+    <string name="status_sad">उदास</string>
+    <string name="status_greeting">नमस्ते!</string>
+    <string name="status_error">दिक्कत आई</string>
+
+    <string name="label_heard_prefix">आपने:</string>
+    <string name="label_reply_prefix">MAX:</string>
+    <string name="btn_speak">बोलिए</string>
+    <string name="btn_retry">दोबारा कोशिश करें</string>
+    <string name="btn_always_listen_start">हमेशा सुनो</string>
+    <string name="btn_always_listen_stop">सुनना बंद</string>
+    <string name="btn_accessibility">Accessibility</string>
+    <string name="btn_wake_word_on">"हे MAX" बोलने पर ही सुनेगी: चालू</string>
+    <string name="btn_wake_word_off">"हे MAX" की ज़रूरत नहीं: चालू करें</string>
+    <string name="btn_voice_settings">आवाज़</string>
+    <string name="btn_confirm_call">कॉल करें</string>
+    <string name="btn_cancel">रद्द करें</string>
+    <string name="btn_grant_notifications">Notification Access</string>
+
+    <string name="cd_avatar">MAX लाइव एनिमेटेड अवतार</string>
+    <string name="cd_mic_icon">माइक्रोफ़ोन</string>
+    <string name="cd_language_icon">भाषा बदलें</string>
+    <string name="cd_always_listen_icon">लगातार सुनना</string>
+    <string name="cd_accessibility_icon">Accessibility सेटिंग्स</string>
+    <string name="cd_wake_word_icon">वेक-वर्ड स्थिति</string>
+    <string name="cd_voice_settings_icon">आवाज़ और भाषा सेटिंग्स</string>
+    <string name="cd_retry_icon">दोबारा सुनें</string>
+
+    <string name="notification_channel_name">MAX</string>
+    <string name="notification_listening_title">MAX सुन रही है</string>
+    <string name="mic_permission_needed_hi">पहले माइक्रोफ़ोन की अनुमति दीजिए।</string>
+    <string name="mic_permission_needed_en">Please allow microphone permission first.</string>
+
+    <string name="voice_settings_title">Voice Settings / आवाज़ सेटिंग्स</string>
+    <string name="voice_speed_label">Speech Speed</string>
+    <string name="voice_pitch_label">Voice Pitch</string>
+    <string name="voice_hindi_status">Hindi Voice:</string>
+    <string name="voice_english_status">English Voice:</string>
+    <string name="voice_test_hi">Hindi Test</string>
+    <string name="voice_test_en">English Test</string>
+    <string name="voice_close">Done</string>
+</resources>

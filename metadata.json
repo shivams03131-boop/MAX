@@ -1,0 +1,10 @@
+{
+  "name": "MAX",
+  "description": "Bilingual Hindi and English voice AI companion with a Live2D avatar, wake-word listening, and hands-free Android phone control.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
