@@ -7,6 +7,7 @@
 
 package com.live2d.sdk.cubism.framework.rendering.android;
 
+import android.opengl.GLES30;
 import com.live2d.sdk.cubism.framework.CubismFramework;
 import com.live2d.sdk.cubism.framework.ICubismLoadFileFunction;
 import com.live2d.sdk.cubism.framework.math.CubismMatrix44;
@@ -25,7 +26,9 @@ import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static android.opengl.GLES20.*;
 import static com.live2d.sdk.cubism.framework.utils.CubismDebug.cubismLogError;
@@ -43,6 +46,74 @@ public class CubismShaderAndroid {
     public static void setExtShaderMode(boolean extMode, boolean extPAMode) {
         CubismShaderAndroid.EXT_MODE = extMode;
         CubismShaderAndroid.EXT_PA_MODE = extPAMode;
+    }
+
+    /**
+     * Hook for persisting/loading linked GL program binaries across app launches.
+     */
+    public interface ShaderBinaryCache {
+        ProgramBinary loadProgramBinary(String vertSource, String fragSource);
+        void saveProgramBinary(String vertSource, String fragSource, int format, byte[] binary);
+    }
+
+    public static final class ProgramBinary {
+        public final int format;
+        public final byte[] data;
+
+        public ProgramBinary(int format, byte[] data) {
+            this.format = format;
+            this.data = data;
+        }
+    }
+
+    public static void setShaderBinaryCache(ShaderBinaryCache cache, boolean programBinarySupported) {
+        s_binaryCache = cache;
+        s_programBinarySupported = programBinarySupported;
+    }
+
+    public static boolean hasInstance() {
+        return s_instance != null;
+    }
+
+    /**
+     * Pre-warms and compiles all Cubism shaders for the active OpenGL context.
+     */
+    public static boolean prewarmShaders() {
+        getInstance();
+        return areCoreShadersReady();
+    }
+
+    /**
+     * Verifies that essential Cubism shader programs (Normal, Masked, Copy, SetupMask)
+     * are compiled, linked, and have valid attribute/uniform locations.
+     */
+    public static boolean areCoreShadersReady() {
+        if (s_instance == null || s_instance.shaderSets.isEmpty()) {
+            return false;
+        }
+        int copyIdx = CubismShaderIndexFactors.UtilityShaderType.COPY.index;
+        int setupMaskIdx = CubismShaderIndexFactors.UtilityShaderType.SETUP_MASK.index;
+        int normalBaseIdx = CubismShaderIndexConstants.NORMAL_OVER_BASE_INDEX;
+        int[] requiredIndices = new int[] {
+            copyIdx,
+            setupMaskIdx,
+            normalBaseIdx,
+            normalBaseIdx + 1,
+            normalBaseIdx + 2,
+            normalBaseIdx + 3,
+            normalBaseIdx + 4,
+            normalBaseIdx + 5
+        };
+        for (int idx : requiredIndices) {
+            if (idx < 0 || idx >= s_instance.shaderSets.size()) {
+                return false;
+            }
+            CubismShaderSet set = s_instance.shaderSets.get(idx);
+            if (set.shaderProgram == 0 || set.attributePositionLocation < 0 || set.attributeTexCoordLocation < 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -599,6 +670,10 @@ public class CubismShaderAndroid {
      * Singleton instance.
      */
     private static CubismShaderAndroid s_instance;
+    private static ShaderBinaryCache s_binaryCache;
+    private static boolean s_programBinarySupported;
+    private Map<String, Integer> activeCompiledStageCache;
+    private Map<String, Integer> activeProgramDedupeCache;
 
     /**
      * Vertex buffer for render target.
@@ -841,6 +916,24 @@ public class CubismShaderAndroid {
             return;
         }
 
+        activeCompiledStageCache = new HashMap<>();
+        activeProgramDedupeCache = new HashMap<>();
+        try {
+            generateShadersInternal();
+        } finally {
+            for (Integer shaderId : activeCompiledStageCache.values()) {
+                if (shaderId != null && shaderId != 0) {
+                    glDeleteShader(shaderId);
+                }
+            }
+            activeCompiledStageCache.clear();
+            activeCompiledStageCache = null;
+            activeProgramDedupeCache.clear();
+            activeProgramDedupeCache = null;
+        }
+    }
+
+    private void generateShadersInternal() {
         for (int i = 0; i < CubismShaderIndexConstants.SHADER_COUNT; i++) {
             shaderSets.add(new CubismShaderSet());
         }
@@ -1052,14 +1145,14 @@ public class CubismShaderAndroid {
 
         // ファイルからシェーダーのソースコードを読み込み
         byte[] vertSrc = fileLoader.load(SHADER_BASE_PATH + "/" + vertShaderName);
-        if (vertSrc == null) {
-            cubismLogError("Failed to load vertex shader.");
+        if (vertSrc == null || vertSrc.length == 0) {
+            cubismLogError("Failed to load vertex shader: " + vertShaderName);
             return 0;
         }
 
         byte[] fragSrc = fileLoader.load(SHADER_BASE_PATH + "/" + fragShaderName);
-        if (fragSrc == null) {
-            cubismLogError("Failed to load fragment shader.");
+        if (fragSrc == null || fragSrc.length == 0) {
+            cubismLogError("Failed to load fragment shader: " + fragShaderName);
             return 0;
         }
 
@@ -1069,13 +1162,13 @@ public class CubismShaderAndroid {
         // ブレンドモードの記述の必要があれば追記
         if (colorBlendMode != null) {
             byte[] colorBlendSrc = fileLoader.load(COLOR_BLEND_SHADER_PATH);
-            if (colorBlendSrc == null) {
+            if (colorBlendSrc == null || colorBlendSrc.length == 0) {
                 cubismLogError("Failed to load color blend shader.");
                 return 0;
             }
 
             byte[] alphaBlendSrc = fileLoader.load(ALPHA_BLEND_SHADER_PATH);
-            if (alphaBlendSrc == null) {
+            if (alphaBlendSrc == null || alphaBlendSrc.length == 0) {
                 cubismLogError("Failed to load alpha blend shader.");
                 return 0;
             }
@@ -1132,47 +1225,142 @@ public class CubismShaderAndroid {
      * @return reference value to the shader program
      */
     private int loadShaderProgram(final String vertShaderSrc, final String fragShaderSrc) {
+        final String programKey = vertShaderSrc + "\n#pragma__SPLIT__\n" + fragShaderSrc;
+        if (activeProgramDedupeCache != null) {
+            Integer existing = activeProgramDedupeCache.get(programKey);
+            if (existing != null && existing != 0) {
+                return existing;
+            }
+        }
+
+        // 1. Try pre-cached GL program binary on ES 3.0+ drivers
+        if (s_programBinarySupported && s_binaryCache != null) {
+            ProgramBinary cachedBinary = s_binaryCache.loadProgramBinary(vertShaderSrc, fragShaderSrc);
+            if (cachedBinary != null && cachedBinary.data != null && cachedBinary.data.length > 0) {
+                int cachedProgram = glCreateProgram();
+                if (cachedProgram != 0) {
+                    ByteBuffer buf = ByteBuffer.allocateDirect(cachedBinary.data.length);
+                    buf.put(cachedBinary.data);
+                    buf.position(0);
+                    GLES30.glProgramBinary(cachedProgram, cachedBinary.format, buf, cachedBinary.data.length);
+                    int[] status = new int[1];
+                    glGetProgramiv(cachedProgram, GL_LINK_STATUS, IntBuffer.wrap(status));
+                    if (status[0] != GL_FALSE) {
+                        if (activeProgramDedupeCache != null) {
+                            activeProgramDedupeCache.put(programKey, cachedProgram);
+                        }
+                        return cachedProgram;
+                    }
+                    glDeleteProgram(cachedProgram);
+                }
+            }
+        }
+
+        // 2. Compile / reuse shader stages & link program
         int[] vertShader = new int[1];
         int[] fragShader = new int[1];
 
-        // Create shader program.
         int shaderProgram = glCreateProgram();
+        if (shaderProgram == 0) {
+            cubismLogError("glCreateProgram returned 0");
+            return 0;
+        }
 
-        if (!compileShaderSource(vertShader, GL_VERTEX_SHADER, vertShaderSrc)) {
+        boolean vertFromStageCache = getOrCompileStage(vertShader, GL_VERTEX_SHADER, vertShaderSrc);
+        if (vertShader[0] == 0) {
+            glDeleteProgram(shaderProgram);
             cubismLogError("Vertex shader compile error!");
             return 0;
         }
 
-        // Create and compile fragment shader.
-        if (!compileShaderSource(fragShader, GL_FRAGMENT_SHADER, fragShaderSrc)) {
+        boolean fragFromStageCache = getOrCompileStage(fragShader, GL_FRAGMENT_SHADER, fragShaderSrc);
+        if (fragShader[0] == 0) {
+            if (!vertFromStageCache) {
+                glDeleteShader(vertShader[0]);
+            }
+            glDeleteProgram(shaderProgram);
             cubismLogError("Fragment shader compile error!");
             return 0;
         }
 
-        // Attach vertex shader to program.
         glAttachShader(shaderProgram, vertShader[0]);
-        // Attach fragment shader to program.
         glAttachShader(shaderProgram, fragShader[0]);
 
-        // Link program.
         if (!linkProgram(shaderProgram)) {
             cubismLogError("Failed to link program: " + shaderProgram);
-
-            glDeleteShader(vertShader[0]);
-            glDeleteShader(fragShader[0]);
+            glDetachShader(shaderProgram, vertShader[0]);
+            glDetachShader(shaderProgram, fragShader[0]);
+            if (!vertFromStageCache) {
+                glDeleteShader(vertShader[0]);
+            }
+            if (!fragFromStageCache) {
+                glDeleteShader(fragShader[0]);
+            }
             glDeleteProgram(shaderProgram);
-
             return 0;
         }
 
-        // Release vertex and fragment shaders.
         glDetachShader(shaderProgram, vertShader[0]);
-        glDeleteShader(vertShader[0]);
-
         glDetachShader(shaderProgram, fragShader[0]);
-        glDeleteShader(fragShader[0]);
+        if (!vertFromStageCache) {
+            glDeleteShader(vertShader[0]);
+        }
+        if (!fragFromStageCache) {
+            glDeleteShader(fragShader[0]);
+        }
 
+        // 3. Persist linked GL program binary if supported
+        if (s_programBinarySupported && s_binaryCache != null) {
+            saveProgramBinaryIfAvailable(shaderProgram, vertShaderSrc, fragShaderSrc);
+        }
+
+        if (activeProgramDedupeCache != null) {
+            activeProgramDedupeCache.put(programKey, shaderProgram);
+        }
         return shaderProgram;
+    }
+
+    private boolean getOrCompileStage(int[] outShader, int shaderType, String source) {
+        if (activeCompiledStageCache != null) {
+            String stageKey = shaderType + ":" + source;
+            Integer cached = activeCompiledStageCache.get(stageKey);
+            if (cached != null && cached != 0) {
+                outShader[0] = cached;
+                return true;
+            }
+            if (compileShaderSource(outShader, shaderType, source)) {
+                activeCompiledStageCache.put(stageKey, outShader[0]);
+                return true;
+            }
+            outShader[0] = 0;
+            return false;
+        }
+        if (!compileShaderSource(outShader, shaderType, source)) {
+            outShader[0] = 0;
+        }
+        return false;
+    }
+
+    private void saveProgramBinaryIfAvailable(int program, String vertSrc, String fragSrc) {
+        try {
+            int[] length = new int[1];
+            glGetProgramiv(program, GLES30.GL_PROGRAM_BINARY_LENGTH, length, 0);
+            if (length[0] <= 0) {
+                return;
+            }
+            ByteBuffer buffer = ByteBuffer.allocateDirect(length[0]);
+            int[] outLength = new int[1];
+            int[] outFormat = new int[1];
+            GLES30.glGetProgramBinary(program, length[0], outLength, 0, outFormat, 0, buffer);
+            if (outLength[0] > 0 && outLength[0] <= length[0]) {
+                byte[] bytes = new byte[outLength[0]];
+                buffer.position(0);
+                buffer.get(bytes, 0, outLength[0]);
+                s_binaryCache.saveProgramBinary(vertSrc, fragSrc, outFormat[0], bytes);
+            }
+        } catch (Throwable ignored) {
+            // Driver does not support binary retrieval; continue safely with in-memory compiled program
+        }
     }
 
     /**

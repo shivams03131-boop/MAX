@@ -37,6 +37,14 @@ public class LAppMinimumDelegate {
     public void setContext(Context context) {
         if (context != null) {
             this.appContext = context.getApplicationContext();
+            Live2DShaderCache.getInstance().prewarmAssetSourcesAsync(this.appContext);
+        }
+    }
+
+    public void setWindowSize(int width, int height) {
+        if (width > 0 && height > 0) {
+            this.windowWidth = width;
+            this.windowHeight = height;
         }
     }
 
@@ -44,12 +52,33 @@ public class LAppMinimumDelegate {
         this.activityRef = new WeakReference<>(activity);
         if (activity != null) {
             this.appContext = activity.getApplicationContext();
+            Live2DShaderCache.getInstance().prewarmAssetSourcesAsync(this.appContext);
         }
     }
 
     public void onStop() {}
 
+    /**
+     * Called on the active GL thread right before the EGL context is released.
+     */
+    public void onSurfaceDestroyed() {
+        glResourcesReady = false;
+        if (view != null) {
+            view.close();
+            view = null;
+        }
+        if (textureManager != null) {
+            textureManager.releaseTextures();
+        }
+        Live2DShaderCache.getInstance().onGlContextLost(true);
+        if (CubismShaderAndroid.hasInstance()) {
+            CubismShaderAndroid.deleteInstance();
+        }
+        Log.i(TAG, "Live2D GL resources cleanly released on GL thread.");
+    }
+
     public void onDestroy() {
+        glResourcesReady = false;
         if (view != null) {
             view.close();
             view = null;
@@ -58,18 +87,23 @@ public class LAppMinimumDelegate {
             textureManager.releaseInvalidTextures();
             textureManager = null;
         }
+        Live2DShaderCache.getInstance().onGlContextLost(false);
         LAppMinimumLive2DManager.releaseInstance();
-        CubismShaderAndroid.deleteInstance();
+        if (CubismShaderAndroid.hasInstance()) {
+            CubismShaderAndroid.getInstance().releaseInvalidShaderProgram();
+            CubismShaderAndroid.deleteInstance();
+        }
         CubismFramework.dispose();
         activityRef.clear();
         releaseInstance();
     }
 
     public void onSurfaceCreated() {
+        glResourcesReady = false;
         Log.i(TAG, "GL SurfaceCreated: version=" + GLES20.glGetString(GL_VERSION) + ", renderer=" + GLES20.glGetString(GL_RENDERER));
 
         GLES20.glEnable(GLES20.GL_BLEND);
-        GLES20.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        GLES20.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
         if (textureManager == null) {
             textureManager = new LAppMinimumTextureManager();
@@ -89,9 +123,15 @@ public class LAppMinimumDelegate {
         }
 
         boolean hadManager = LAppMinimumLive2DManager.hasInstance();
-        if (hadManager) {
+        if (CubismShaderAndroid.hasInstance()) {
             CubismShaderAndroid.getInstance().releaseInvalidShaderProgram();
             CubismShaderAndroid.deleteInstance();
+        }
+
+        // Pre-cache all Cubism & sprite shaders BEFORE loading model or rendering first frame
+        boolean shadersReady = Live2DShaderCache.getInstance().precacheOnGlThread(getContext());
+        if (!shadersReady) {
+            Log.e(TAG, "Live2D shader pre-cache reported incomplete shader readiness.");
         }
 
         LAppMinimumLive2DManager live2DManager = LAppMinimumLive2DManager.getInstance();
@@ -102,13 +142,19 @@ public class LAppMinimumDelegate {
             } else {
                 Log.w(TAG, "Haru model was missing on surface recreation; reloading assets.");
                 live2DManager.loadModel("Haru");
+                model = live2DManager.getModel(0);
             }
         } else if (model == null || model.getModel() == null) {
             Log.e(TAG, "Haru Live2D model failed to initialize during onSurfaceCreated.");
         }
+
+        glResourcesReady = shadersReady && model != null && model.getModel() != null;
     }
 
     public void onSurfaceChanged(int width, int height) {
+        if (width <= 0 || height <= 0) {
+            return;
+        }
         GLES20.glViewport(0, 0, width, height);
         windowWidth = width;
         windowHeight = height;
@@ -127,6 +173,21 @@ public class LAppMinimumDelegate {
         glClearColor(0.106f, 0.082f, 0.188f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glClearDepthf(1.0f);
+
+        if (windowWidth <= 0 || windowHeight <= 0) {
+            return;
+        }
+
+        if (!glResourcesReady || !Live2DShaderCache.getInstance().areShadersReady()) {
+            boolean recovered = Live2DShaderCache.getInstance().precacheOnGlThread(getContext());
+            LAppMinimumModel model = LAppMinimumLive2DManager.getInstance().getModel(0);
+            if (recovered && model != null && model.getModel() != null) {
+                model.reloadRenderer();
+                glResourcesReady = true;
+            } else {
+                return;
+            }
+        }
 
         if (view != null) {
             view.render();
@@ -202,6 +263,7 @@ public class LAppMinimumDelegate {
     private int windowWidth;
     private int windowHeight;
     private boolean isCaptured;
+    private volatile boolean glResourcesReady;
     private float mouseX;
     private float mouseY;
 }

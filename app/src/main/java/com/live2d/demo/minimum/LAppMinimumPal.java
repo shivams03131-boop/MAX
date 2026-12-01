@@ -58,6 +58,10 @@ public class LAppMinimumPal {
             Log.e(TAG, "loadFileAsBytes called with empty asset path");
             return new byte[0];
         }
+        byte[] cachedShader = Live2DShaderCache.getInstance().getCachedShaderBytes(path);
+        if (cachedShader != null && cachedShader.length > 0) {
+            return cachedShader;
+        }
         if (context == null) {
             Log.e(TAG, "Failed to load asset (Context is null): " + path);
             return new byte[0];

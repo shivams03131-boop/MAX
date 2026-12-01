@@ -161,6 +161,9 @@ class Live2DTextureView(
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 egl?.eglSwapBuffers(eglDisplay, eglSurface)
 
+                if (width > 0 && height > 0) {
+                    com.live2d.demo.minimum.LAppMinimumDelegate.getInstance().setWindowSize(width, height)
+                }
                 renderer.onSurfaceCreated(gl, eglConfig)
 
                 while (true) {
@@ -204,6 +207,13 @@ class Live2DTextureView(
             } catch (t: Throwable) {
                 Log.e(TAG, "Live2D GL render thread error", t)
             } finally {
+                if (eglContext !== EGL10.EGL_NO_CONTEXT) {
+                    try {
+                        com.live2d.demo.minimum.LAppMinimumDelegate.getInstance().onSurfaceDestroyed()
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Error releasing Live2D GL resources on surface exit", t)
+                    }
+                }
                 releaseEgl()
                 synchronized(lock) {
                     exited = true

@@ -31,10 +31,7 @@ public class LAppMinimumView implements AutoCloseable {
     public void close() {
         renderingBuffer.destroyRenderTarget();
         renderingSprite = null;
-        if (spriteShader != null) {
-            spriteShader.close();
-            spriteShader = null;
-        }
+        spriteShader = null;
     }
 
     public void initialize() {
@@ -73,10 +70,7 @@ public class LAppMinimumView implements AutoCloseable {
             LAppDefine.MaxLogicalView.TOP.getValue()
         );
 
-        if (spriteShader != null) {
-            spriteShader.close();
-        }
-        spriteShader = new LAppMinimumSpriteShader();
+        spriteShader = Live2DShaderCache.getInstance().getOrCreateSpriteShader();
     }
 
     public void initializeSprite() {
