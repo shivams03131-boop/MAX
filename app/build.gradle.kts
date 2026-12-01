@@ -66,10 +66,11 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.kotlinx.coroutines.android)
 
-    // Firebase AI Logic (Gemini Developer API) + Variant-Scoped App Check
+    // Firebase (Analytics + AI Logic for Gemini Developer API + Variant-Scoped App Check)
     implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.analytics)
     implementation(libs.firebase.ai)
-    releaseImplementation(libs.firebase.appcheck.recaptcha)
+    releaseImplementation(libs.firebase.appcheck.playintegrity)
     debugImplementation(libs.firebase.appcheck.debug)
 
     // Live2D Cubism SDK for Java (Core + Framework)
