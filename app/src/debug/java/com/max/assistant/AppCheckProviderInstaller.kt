@@ -18,38 +18,50 @@ private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_S
  * Lives under src/debug so firebase-appcheck-debug and debug token logic are never compiled into release builds.
  */
 internal fun installAppCheckProvider(context: Context, intent: Intent?): Boolean {
-    val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
-    if (!debugToken.isNullOrEmpty()) {
+    val intentToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)?.trim().orEmpty()
+    val buildConfigToken = BuildConfig.APP_CHECK_DEBUG_TOKEN.trim()
+    val resolvedToken = intentToken.ifEmpty { buildConfigToken }
+
+    if (resolvedToken.isNotEmpty()) {
         val persistenceKey = FirebaseApp.getInstance().persistenceKey
         val prefs = context.getSharedPreferences(
             "$DEBUG_STORE_PREFIX$persistenceKey",
             Context.MODE_PRIVATE
         )
         // Synchronous commit() prevents a race before DebugAppCheckProviderFactory reads the secret.
-        prefs.edit()
-            .putString(DEBUG_SECRET_KEY, debugToken)
+        val committed = prefs.edit()
+            .putString(DEBUG_SECRET_KEY, resolvedToken)
             .commit()
-        Log.d(TAG, "App Check debug secret configured from launch intent.")
+        val source = if (intentToken.isNotEmpty()) "launch intent" else "build configuration"
+        Log.d(TAG, "App Check debug secret persisted from $source (committed=$committed).")
+    } else {
+        Log.i(
+            TAG,
+            "No pre-configured App Check debug token supplied; Firebase SDK will manage a local device UUID " +
+                "(check Logcat tag 'DebugAppCheckProvider' and register it in Firebase Console -> App Check)."
+        )
     }
 
     val appCheck = FirebaseAppCheck.getInstance()
     appCheck.installAppCheckProviderFactory(DebugAppCheckProviderFactory.getInstance())
     Log.i(
         TAG,
-        "DebugAppCheckProviderFactory installed. " +
-            "Check Logcat tag 'DebugAppCheckProvider' to view the device's Firebase Console debug secret."
+        "DebugAppCheckProviderFactory installed for debug build (${context.packageName})."
     )
 
-    // Pre-fetch once in debug builds so Firebase SDK creates and logs the local debug secret immediately
-    // without hardcoding secrets in source control or printing JWT tokens ourselves.
+    // Pre-fetch once in debug builds so Firebase SDK logs the local UUID if needed and surfaces 403 errors early
+    // without logging raw tokens or secrets.
     appCheck.getAppCheckToken(false)
-        .addOnSuccessListener {
-            Log.d(TAG, "Debug App Check attestation token ready.")
+        .addOnSuccessListener { token ->
+            Log.d(TAG, "Debug App Check token acquired (expiresAtMs=${token.expireTimeMillis}).")
         }
         .addOnFailureListener { ex ->
-            Log.w(
+            val safeReason = GeminiBrain.redactSensitiveInfo(ex.message.orEmpty())
+            Log.e(
                 TAG,
-                "Debug App Check token pending (register the Logcat DebugAppCheckProvider secret in Firebase Console if enforcement is enabled): ${ex::class.java.simpleName}"
+                "Debug App Check token exchange failed (${ex::class.java.simpleName}: $safeReason). " +
+                    "Verify that the debug UUID logged under tag 'DebugAppCheckProvider' " +
+                    "(or GitHub secret APP_CHECK_DEBUG_TOKEN) is registered in Firebase Console -> App Check for ${context.packageName}."
             )
         }
     return true

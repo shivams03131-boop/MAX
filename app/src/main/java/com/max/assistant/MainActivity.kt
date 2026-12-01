@@ -104,6 +104,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        configureAppCheck(this, intent)
+    }
+
     override fun onStart() {
         super.onStart()
         if (USE_LIVE2D) {

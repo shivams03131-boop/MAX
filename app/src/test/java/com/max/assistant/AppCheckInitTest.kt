@@ -8,6 +8,7 @@ import com.google.firebase.FirebaseOptions
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -35,11 +36,21 @@ class AppCheckInitTest {
                     .build()
             )
         }
+        clearDebugTokenPrefs()
     }
 
     @After
     fun tearDown() {
+        clearDebugTokenPrefs()
         resetAppCheckConfiguredForTesting()
+    }
+
+    private fun clearDebugTokenPrefs() {
+        val persistenceKey = FirebaseApp.getInstance().persistenceKey
+        context.getSharedPreferences(
+            "com.google.firebase.appcheck.debug.store.$persistenceKey",
+            Context.MODE_PRIVATE
+        ).edit().clear().commit()
     }
 
     @Test
@@ -67,5 +78,12 @@ class AppCheckInitTest {
         assertFalse(isAppCheckConfigured())
         assertTrue(ensureAppCheckConfigured(context))
         assertTrue(isAppCheckConfigured())
+    }
+
+    @Test
+    fun `debug BuildConfig exposes APP_CHECK_DEBUG_TOKEN safely without hardcoded secret`() {
+        assertTrue(BuildConfig.DEBUG)
+        assertNotNull(BuildConfig.APP_CHECK_DEBUG_TOKEN)
+        assertEquals("", BuildConfig.APP_CHECK_DEBUG_TOKEN)
     }
 }

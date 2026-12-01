@@ -28,6 +28,7 @@ class ListenService : Service() {
             .setOngoing(true)
             .build()
         startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        ensureAppCheckConfigured(this)
         MaxController.setConversation(true)
         return START_STICKY
     }

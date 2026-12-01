@@ -6,6 +6,7 @@ import android.util.Log
 import com.google.firebase.FirebaseApp
 
 private const val TAG = "AppCheckInit"
+private val appCheckLock = Any()
 
 @Volatile
 private var appCheckConfigured = false
@@ -15,20 +16,32 @@ private var appCheckConfigured = false
  * Must be called from MainActivity.onCreate(savedInstanceState) with the launch intent.
  */
 fun configureAppCheck(context: Context, intent: Intent?) {
-    try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+    synchronized(appCheckLock) {
+        try {
+            val appCtx = context.applicationContext ?: context
+            if (FirebaseApp.getApps(appCtx).isEmpty()) {
+                FirebaseApp.initializeApp(appCtx)
+            }
+            val installed = installAppCheckProvider(appCtx, intent)
+            appCheckConfigured = installed
+            if (!installed) {
+                Log.e(TAG, "App Check provider installation returned false for ${appCtx.packageName}.")
+            }
+        } catch (e: Exception) {
+            appCheckConfigured = false
+            val safeReason = GeminiBrain.redactSensitiveInfo(e.message.orEmpty())
+            Log.e(
+                TAG,
+                "Failed to initialize Firebase App Check (${e::class.java.simpleName}: $safeReason)",
+                e
+            )
         }
-        val installed = installAppCheckProvider(context.applicationContext, intent)
-        appCheckConfigured = installed
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed to initialize Firebase App Check (${e::class.java.simpleName})", e)
     }
 }
 
 /**
- * Ensures App Check has been configured before any Gemini Developer API call, even if a
- * background entry point (such as a sticky service restart) runs without MainActivity.
+ * Ensures App Check has been configured before any Gemini Developer API call or background service
+ * operation, even if a sticky service restart runs without MainActivity.
  */
 fun ensureAppCheckConfigured(context: Context): Boolean {
     if (!appCheckConfigured) {
@@ -40,5 +53,7 @@ fun ensureAppCheckConfigured(context: Context): Boolean {
 internal fun isAppCheckConfigured(): Boolean = appCheckConfigured
 
 internal fun resetAppCheckConfiguredForTesting() {
-    appCheckConfigured = false
+    synchronized(appCheckLock) {
+        appCheckConfigured = false
+    }
 }

@@ -29,6 +29,14 @@ android {
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("debug")
+            val debugAppCheckToken = (System.getenv("APP_CHECK_DEBUG_TOKEN")
+                ?: project.findProperty("APP_CHECK_DEBUG_TOKEN")?.toString())
+                ?.trim()
+                .orEmpty()
+            val escapedDebugToken = debugAppCheckToken
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+            buildConfigField("String", "APP_CHECK_DEBUG_TOKEN", "\"$escapedDebugToken\"")
         }
         release {
             isMinifyEnabled = false

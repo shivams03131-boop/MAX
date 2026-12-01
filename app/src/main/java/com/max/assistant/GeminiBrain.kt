@@ -163,6 +163,12 @@ class GeminiBrain(
             val primaryKind = classifyError(e)
             val detail = extractDiagnosticDetail(e)
             Log.e(TAG, "Gemini ($modelName) failed [$primaryKind]: $detail")
+            if (primaryKind == ErrorKind.APP_CHECK) {
+                Log.e(
+                    TAG,
+                    "Firebase App Check rejected request (403). Verify active App Check provider & registered debug token or Play Integrity SHA-256 in Firebase Console."
+                )
+            }
 
             // Retry once with fallback Flash-Lite model only if primary model is unavailable/not found
             if (primaryKind == ErrorKind.MODEL_UNAVAILABLE && modelName != FALLBACK_MODEL_ID) {
@@ -309,6 +315,7 @@ class GeminiBrain(
 
         internal fun redactSensitiveInfo(raw: String): String =
             raw.replace(Regex("AIza[0-9A-Za-z_\\-]{15,}"), "[REDACTED_API_KEY]")
+                .replace(Regex("eyJ[0-9A-Za-z_\\-]{10,}\\.[0-9A-Za-z_\\-]{10,}\\.[0-9A-Za-z_\\-]{10,}"), "[REDACTED_TOKEN]")
                 .replace(Regex("(?i)bearer\\s+[A-Za-z0-9._~+/=-]+"), "Bearer [REDACTED]")
                 .replace(Regex("(?i)(api_?key|x-goog-api-key|token|secret|authorization)\\s*[=:]\\s*[^\\s,;)}\"]+"), "$1=[REDACTED]")
 

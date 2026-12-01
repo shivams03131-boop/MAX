@@ -89,6 +89,10 @@ class GeminiBrainTest {
         )
         assertEquals(
             GeminiBrain.ErrorKind.APP_CHECK,
+            GeminiBrain.classifyError(newFirebaseEx<ServerException>("Firebase App Check token is invalid."))
+        )
+        assertEquals(
+            GeminiBrain.ErrorKind.APP_CHECK,
             GeminiBrain.classifyError(newFirebaseEx<ServerException>("403 App Check token invalid"))
         )
         assertEquals(
@@ -150,12 +154,13 @@ class GeminiBrainTest {
     @Test
     fun `extractDiagnosticDetail preserves root cause info redacts keys and respects length cap`() {
         val wrapped = newFirebaseEx<UnknownException>(
-            "HTTP failure key=AIzaSyDummySecretValue1234567890",
+            "HTTP failure key=AIzaSyDummySecretValue1234567890 jwt=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF1234567890",
             IllegalStateException("App Check attestation failed Bearer secretToken999")
         )
         val detail = GeminiBrain.extractDiagnosticDetail(wrapped)
         assertTrue(detail.contains("UnknownException"))
         assertFalse(detail.contains("AIzaSyDummySecretValue1234567890"))
+        assertFalse(detail.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"))
         assertFalse(detail.contains("secretToken999"))
         assertTrue(detail.contains("[REDACTED"))
         assertTrue(detail.length <= 160)
