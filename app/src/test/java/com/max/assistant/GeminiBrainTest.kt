@@ -1,6 +1,7 @@
 package com.max.assistant
 
 import com.google.firebase.ai.type.APINotConfiguredException
+import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.InvalidAPIKeyException
 import com.google.firebase.ai.type.InvalidLocationException
 import com.google.firebase.ai.type.PromptBlockedException
@@ -16,6 +17,7 @@ import java.nio.channels.UnresolvedAddressException
 import javax.net.ssl.SSLHandshakeException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,7 +31,9 @@ class GeminiBrainTest {
         .newInstance(message, cause)
 
     @Test
-    fun `default and fallback model IDs are valid Gemini Flash models`() {
+    fun `backend uses Gemini Developer API Google AI and supported Flash models`() {
+        assertEquals(GenerativeBackend.googleAI(), GeminiBrain.createBackend())
+        assertNotEquals(GenerativeBackend.vertexAI(), GeminiBrain.createBackend())
         assertEquals("gemini-3.8-flash", GeminiBrain.DEFAULT_MODEL_ID)
         assertEquals("gemini-3.5-flash-lite", GeminiBrain.FALLBACK_MODEL_ID)
         assertTrue(GeminiBrain.DEFAULT_MODEL_ID.contains("flash"))

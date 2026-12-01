@@ -10,6 +10,7 @@ import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.APINotConfiguredException
 import com.google.firebase.ai.type.ContentBlockedException
+import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.InvalidAPIKeyException
 import com.google.firebase.ai.type.InvalidLocationException
 import com.google.firebase.ai.type.PermissionMissingException
@@ -73,7 +74,7 @@ class GeminiBrain(
     private val history = mutableListOf<Turn>()
 
     private fun buildModel(targetModel: String): GenerativeModel =
-        Firebase.ai.generativeModel(
+        Firebase.ai(backend = createBackend()).generativeModel(
             modelName = targetModel,
             generationConfig = generationConfig {
                 temperature = 0.7f
@@ -119,6 +120,9 @@ class GeminiBrain(
                         "FirebaseApp not initialized / google-services.json missing"
                     )
                 )
+            }
+            if (!ensureAppCheckConfigured(context)) {
+                Log.w(TAG, "App Check could not be verified before Gemini request; proceeding with Firebase check.")
             }
         }
 
@@ -248,6 +252,8 @@ class GeminiBrain(
         const val FALLBACK_MODEL_ID = "gemini-3.5-flash-lite"
         private const val MAX_HISTORY_TURNS = 10
         private const val REQUEST_TIMEOUT_MS = 45_000L
+
+        internal fun createBackend(): GenerativeBackend = GenerativeBackend.googleAI()
 
         private val SYSTEM_PROMPT = """
             You are MAX, a cheerful, friendly, intelligent girl AI assistant living on the user's Android phone.
