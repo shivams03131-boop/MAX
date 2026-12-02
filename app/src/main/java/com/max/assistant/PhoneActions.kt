@@ -38,30 +38,62 @@ object PhoneActions {
 
     private val aliases = mapOf(
         "यूट्यूब" to "youtube", "यूटयूब" to "youtube",
+        "you tube" to "youtube", "u tube" to "youtube",
+        "youtube music" to "youtube music", "yt music" to "youtube music", "वाइटी म्यूजिक" to "youtube music",
         "व्हाट्सएप" to "whatsapp", "व्हाट्सऐप" to "whatsapp",
         "वॉट्सऐप" to "whatsapp", "व्हाट्स ऐप" to "whatsapp",
+        "whats app" to "whatsapp", "what's app" to "whatsapp",
         "इंस्टाग्राम" to "instagram", "फेसबुक" to "facebook", "क्रोम" to "chrome",
         "कैमरा" to "camera", "गैलरी" to "gallery",
         "सेटिंग" to "settings", "सेटिंग्स" to "settings",
         "कॉन्टैक्ट" to "contacts", "कॉन्टैक्ट्स" to "contacts",
-        "मैप्स" to "maps", "गूगल" to "google",
+        "मैप्स" to "maps", "गूगल मैप्स" to "maps", "google maps" to "maps",
+        "गूगल" to "google",
         "टेलीग्राम" to "telegram", "स्नैपचैट" to "snapchat",
         "फोन" to "phone", "फ़ोन" to "phone", "कैलकुलेटर" to "calculator",
         "घड़ी" to "clock", "अलार्म" to "clock",
-        "जीमेल" to "gmail", "स्पॉटिफाई" to "spotify", "नेटफ्लिक्स" to "netflix"
+        "जीमेल" to "gmail", "स्पॉटिफाई" to "spotify", "नेटफ्लिक्स" to "netflix",
+        "प्ले स्टोर" to "play store", "playstore" to "play store"
+    )
+
+    private val knownPackages = mapOf(
+        "youtube" to listOf("com.google.android.youtube"),
+        "youtube music" to listOf("com.google.android.apps.youtube.music"),
+        "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
+        "chrome" to listOf("com.android.chrome"),
+        "instagram" to listOf("com.instagram.android"),
+        "facebook" to listOf("com.facebook.katana"),
+        "spotify" to listOf("com.spotify.music"),
+        "telegram" to listOf("org.telegram.messenger"),
+        "gmail" to listOf("com.google.android.gm"),
+        "maps" to listOf("com.google.android.apps.maps"),
+        "play store" to listOf("com.android.vending"),
+        "snapchat" to listOf("com.snapchat.android"),
+        "netflix" to listOf("com.netflix.mediaclient"),
+        "calculator" to listOf("com.google.android.calculator", "com.android.calculator2"),
+        "clock" to listOf("com.google.android.deskclock", "com.android.deskclock")
     )
 
     private fun granted(ctx: Context, p: String) =
         ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     /** Android blocks background activity starts; an enabled Accessibility service is allowed to start them. */
-    private fun launch(ctx: Context, i: Intent): Boolean = try {
+    private fun launch(ctx: Context, i: Intent): Boolean {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val c: Context = MaxAccessibilityService.instance ?: ctx
-        c.startActivity(i)
-        true
-    } catch (_: Exception) {
-        false
+        val acc = MaxAccessibilityService.instance
+        if (acc != null) {
+            try {
+                acc.startActivity(i)
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return try {
+            ctx.startActivity(i)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun openApp(ctx: Context, spoken: String): Boolean {
@@ -69,16 +101,39 @@ object PhoneActions {
             .removeSuffix(" ऐप")
             .removeSuffix(" app")
             .trim()
+        if (cleaned.isBlank()) return false
+
         val target = aliases[cleaned] ?: cleaned
+        val compactTarget = target.replace(Regex("[\\s._-]+"), "")
         val pm = ctx.packageManager
+
+        knownPackages[target]?.forEach { pkg ->
+            val knownIntent = pm.getLaunchIntentForPackage(pkg)
+            if (knownIntent != null && launch(ctx, knownIntent)) {
+                return true
+            }
+        }
+
         val apps = pm.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
             0
         )
-        val match = apps.firstOrNull { it.loadLabel(pm).toString().equals(target, ignoreCase = true) }
-            ?: apps.firstOrNull { it.loadLabel(pm).toString().lowercase().contains(target) }
-            ?: return false
-        val intent = pm.getLaunchIntentForPackage(match.activityInfo.packageName) ?: return false
+        val match = apps.firstOrNull {
+            val label = it.loadLabel(pm).toString().trim()
+            label.equals(target, ignoreCase = true) || label.equals(cleaned, ignoreCase = true)
+        } ?: apps.firstOrNull {
+            val compactLabel = it.loadLabel(pm).toString().lowercase().replace(Regex("[\\s._-]+"), "")
+            compactLabel == compactTarget
+        } ?: apps.firstOrNull {
+            val label = it.loadLabel(pm).toString().lowercase()
+            label.contains(target) || label.contains(cleaned) ||
+                label.replace(Regex("[\\s._-]+"), "").contains(compactTarget)
+        } ?: return false
+
+        val intent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
+            ?: Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setClassName(match.activityInfo.packageName, match.activityInfo.name)
         return launch(ctx, intent)
     }
 

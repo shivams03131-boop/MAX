@@ -65,6 +65,8 @@ object MaxController {
     // Duplicate command suppression & bounded retry backoff
     private var lastCommandNormalized: String = ""
     private var lastCommandTimestampMs: Long = 0L
+    private var lastCommandFailed: Boolean = false
+    private var inFlightAiNormalized: String? = null
     private var consecutiveSpeechErrors: Int = 0
 
     private val wakeWords = listOf("max", "मैक्स", "मेक्स", "मैक्क्स", "macs", "mex")
@@ -255,6 +257,7 @@ object MaxController {
             speech.start()
         } else {
             aiJob?.cancel()
+            inFlightAiNormalized = null
             speech.stop()
             if (!speaking) {
                 _uiState.update { it.copy(isLoadingAi = false, haruState = HaruState.IDLE) }
@@ -387,18 +390,18 @@ object MaxController {
         manual = false
         awaitingCommand = false
 
-        // Duplicate command prevention within short window
-        val normalized = normalizeForDedup(command)
+        // Duplicate command prevention: strip leading/trailing wake phrase first so
+        // "Hey MAX, ..." and "..." match identically, and skip while identical AI job is active.
+        val canonicalCommand = CommandRouter.stripLeadingWakePhrase(command)
+        val normalized = normalizeForDedup(canonicalCommand)
         val nowMs = System.currentTimeMillis()
-        if (normalized.isNotEmpty() &&
-            normalized == lastCommandNormalized &&
-            (nowMs - lastCommandTimestampMs) < DUPLICATE_WINDOW_MS
-        ) {
+        if (shouldSuppressDuplicate(normalized, nowMs)) {
             relisten()
             return
         }
         lastCommandNormalized = normalized
         lastCommandTimestampMs = nowMs
+        lastCommandFailed = false
 
         _uiState.update {
             it.copy(
@@ -430,16 +433,24 @@ object MaxController {
             }
             is CommandRouter.CommandOutcome.Greeting -> {
                 wave()
-                askGemini(outcome.cleanText, initialState = HaruState.GREETING)
+                askGemini(outcome.cleanText, initialState = HaruState.GREETING, normalizedKey = normalized)
             }
             CommandRouter.CommandOutcome.NotACommand -> {
-                askGemini(command, initialState = HaruState.THINKING)
+                askGemini(canonicalCommand.ifBlank { command }, initialState = HaruState.THINKING, normalizedKey = normalized)
             }
         }
     }
 
-    private fun askGemini(prompt: String, initialState: HaruState) {
+    private fun askGemini(
+        prompt: String,
+        initialState: HaruState,
+        normalizedKey: String = normalizeForDedup(prompt)
+    ) {
+        if (inFlightAiNormalized == normalizedKey && aiJob?.isActive == true) {
+            return
+        }
         aiJob?.cancel()
+        inFlightAiNormalized = normalizedKey
         _uiState.update {
             it.copy(
                 haruState = initialState,
@@ -450,35 +461,44 @@ object MaxController {
             )
         }
         aiJob = scope.launch {
-            when (
-                val result = brain.ask(prompt) { partial ->
-                    _uiState.update { it.copy(reply = partial) }
-                }
-            ) {
-                is GeminiBrain.Result.Success -> {
-                    _uiState.update {
-                        it.copy(
-                            isLoadingAi = false,
-                            needsAppCheckSetup = false
-                        )
+            try {
+                when (
+                    val result = brain.ask(prompt) { partial ->
+                        _uiState.update { it.copy(reply = partial) }
                     }
-                    postSpeechEmotion = result.emotion
-                    say(result.reply)
-                }
-                is GeminiBrain.Result.Error -> {
-                    _uiState.update {
-                        it.copy(
-                            isLoadingAi = false,
-                            haruState = HaruState.ERROR,
-                            errorMessage = result.message,
-                            canRetrySpeech = true,
-                            needsAppCheckSetup = result.kind == GeminiBrain.ErrorKind.APP_CHECK ||
-                                result.kind == GeminiBrain.ErrorKind.TIMEOUT ||
-                                result.kind == GeminiBrain.ErrorKind.SERVICE_DISABLED
-                        )
+                ) {
+                    is GeminiBrain.Result.Success -> {
+                        lastCommandFailed = false
+                        lastCommandTimestampMs = System.currentTimeMillis()
+                        _uiState.update {
+                            it.copy(
+                                isLoadingAi = false,
+                                needsAppCheckSetup = false
+                            )
+                        }
+                        postSpeechEmotion = result.emotion
+                        say(result.reply)
                     }
-                    postSpeechEmotion = HaruState.ERROR
-                    say(result.message)
+                    is GeminiBrain.Result.Error -> {
+                        lastCommandFailed = true
+                        _uiState.update {
+                            it.copy(
+                                isLoadingAi = false,
+                                haruState = HaruState.ERROR,
+                                errorMessage = result.message,
+                                canRetrySpeech = true,
+                                needsAppCheckSetup = result.kind == GeminiBrain.ErrorKind.APP_CHECK ||
+                                    result.kind == GeminiBrain.ErrorKind.TIMEOUT ||
+                                    result.kind == GeminiBrain.ErrorKind.SERVICE_DISABLED
+                            )
+                        }
+                        postSpeechEmotion = HaruState.ERROR
+                        say(result.message)
+                    }
+                }
+            } finally {
+                if (inFlightAiNormalized == normalizedKey) {
+                    inFlightAiNormalized = null
                 }
             }
         }
@@ -497,11 +517,40 @@ object MaxController {
         voice.speak(text)
     }
 
-    private const val DUPLICATE_WINDOW_MS = 2500L
+    private const val DUPLICATE_WINDOW_MS = 5000L
     private const val MAX_AUTO_RETRIES = 4
 
     internal fun normalizeForDedup(text: String): String =
-        text.lowercase().replace(Regex("\\s+"), " ").trim(' ', '.', ',', '?', '!', '।')
+        CommandRouter.stripLeadingWakePhrase(text)
+            .lowercase()
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', '.', ',', '?', '!', '।')
+
+    internal fun shouldSuppressDuplicate(normalized: String, nowMs: Long): Boolean {
+        if (normalized.isEmpty()) return false
+        if (inFlightAiNormalized == normalized && aiJob?.isActive == true) return true
+        return !lastCommandFailed &&
+            normalized == lastCommandNormalized &&
+            (nowMs - lastCommandTimestampMs) < DUPLICATE_WINDOW_MS
+    }
+
+    internal fun recordCommandForTesting(
+        normalized: String,
+        timestampMs: Long,
+        failed: Boolean = false
+    ) {
+        lastCommandNormalized = normalized
+        lastCommandTimestampMs = timestampMs
+        lastCommandFailed = failed
+        inFlightAiNormalized = null
+    }
+
+    internal fun resetDedupForTesting() {
+        lastCommandNormalized = ""
+        lastCommandTimestampMs = 0L
+        lastCommandFailed = false
+        inFlightAiNormalized = null
+    }
 
     internal fun isAffirmative(lower: String): Boolean = listOf(
         "yes", "yeah", "yep", "confirm", "do it", "call",

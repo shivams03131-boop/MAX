@@ -1,16 +1,18 @@
 package com.max.assistant
 
 import android.content.Context
+import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import java.time.LocalDate
 import java.time.LocalTime
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -55,11 +57,60 @@ class CommandRouterTest {
     }
 
     @Test
-    fun `extractAppToOpen matches Hindi, Hinglish, and English commands`() {
+    fun `extractAppToOpen matches mixed-script Hindi, Hinglish, and English commands`() {
         assertEquals("youtube", CommandRouter.extractAppToOpen("youtube kholo"))
+        assertEquals("youtube", CommandRouter.extractAppToOpen("youtube खोलो"))
+        assertEquals("youtube", CommandRouter.extractAppToOpen("youtube open करो"))
+        assertEquals("youtube", CommandRouter.extractAppToOpen("खोलो youtube"))
         assertEquals("chrome", CommandRouter.extractAppToOpen("chrome open karo"))
         assertEquals("यूट्यूब", CommandRouter.extractAppToOpen("यूट्यूब खोलो"))
         assertEquals("spotify", CommandRouter.extractAppToOpen("open spotify"))
+    }
+
+    @Test
+    fun `Hey MAX YouTube kholo launches YouTube locally without calling Gemini`() {
+        val shadowPm = shadowOf(ctx.packageManager)
+        val launchIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            setPackage("com.google.android.youtube")
+        }
+        shadowPm.addResolveInfoForIntent(launchIntent, android.content.pm.ResolveInfo().apply {
+            activityInfo = android.content.pm.ActivityInfo().apply {
+                packageName = "com.google.android.youtube"
+                name = "com.google.android.youtube.HomeActivity"
+            }
+        })
+        shadowPm.setApplicationIcon("com.google.android.youtube", android.graphics.drawable.ColorDrawable())
+
+        val variations = listOf(
+            "Hey MAX, YouTube खोलो",
+            "हे मैक्स, यूट्यूब खोलो",
+            "MAX, YouTube open करो",
+            "YouTube खोलो, MAX",
+            "Ok MAX open YouTube"
+        )
+        for (phrase in variations) {
+            val outcome = CommandRouter.handle(ctx, phrase)
+            assertTrue("Expected local Handled for '$phrase' but got $outcome", outcome is CommandRouter.CommandOutcome.Handled)
+            assertEquals(HaruState.HAPPY, (outcome as CommandRouter.CommandOutcome.Handled).emotion)
+        }
+    }
+
+    @Test
+    fun `MaxController suppresses duplicate repeated voice commands while permitting retries after errors`() {
+        MaxController.resetDedupForTesting()
+        val first = MaxController.normalizeForDedup("Hey MAX, मौसम कैसा है?")
+        val second = MaxController.normalizeForDedup("मौसम कैसा है")
+        assertEquals(first, second)
+
+        MaxController.recordCommandForTesting(first, timestampMs = 10_000L, failed = false)
+        assertTrue(MaxController.shouldSuppressDuplicate(second, nowMs = 12_000L))
+        assertFalse(MaxController.shouldSuppressDuplicate(second, nowMs = 16_000L))
+
+        // Failed Gemini commands must remain immediately retryable
+        MaxController.recordCommandForTesting(first, timestampMs = 20_000L, failed = true)
+        assertFalse(MaxController.shouldSuppressDuplicate(second, nowMs = 20_500L))
+        MaxController.resetDedupForTesting()
     }
 
     @Test

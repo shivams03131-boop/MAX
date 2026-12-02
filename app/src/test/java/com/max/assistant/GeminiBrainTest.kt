@@ -15,12 +15,18 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.nio.channels.UnresolvedAddressException
 import javax.net.ssl.SSLHandshakeException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class GeminiBrainTest {
 
     private inline fun <reified T : Throwable> newFirebaseEx(
@@ -34,8 +40,8 @@ class GeminiBrainTest {
     fun `backend uses Gemini Developer API Google AI and supported Flash models`() {
         assertEquals(GenerativeBackend.googleAI(), GeminiBrain.createBackend())
         assertNotEquals(GenerativeBackend.vertexAI(), GeminiBrain.createBackend())
-        assertEquals("gemini-3.8-flash", GeminiBrain.DEFAULT_MODEL_ID)
-        assertEquals("gemini-3.5-flash-lite", GeminiBrain.FALLBACK_MODEL_ID)
+        assertEquals("gemini-3.5-flash-lite", GeminiBrain.DEFAULT_MODEL_ID)
+        assertEquals("gemini-3.8-flash", GeminiBrain.FALLBACK_MODEL_ID)
         assertTrue(GeminiBrain.DEFAULT_MODEL_ID.contains("flash"))
         assertTrue(GeminiBrain.FALLBACK_MODEL_ID.contains("flash"))
     }
@@ -78,6 +84,18 @@ class GeminiBrainTest {
         assertEquals(
             GeminiBrain.ErrorKind.SERVICE_DISABLED,
             GeminiBrain.classifyError(newFirebaseEx<APINotConfiguredException>("App not configured"))
+        )
+        assertEquals(
+            GeminiBrain.ErrorKind.SERVER_BUSY,
+            GeminiBrain.classifyError(
+                newFirebaseEx<ServerException>(
+                    "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."
+                )
+            )
+        )
+        assertEquals(
+            GeminiBrain.ErrorKind.SERVER_BUSY,
+            GeminiBrain.classifyError(newFirebaseEx<ServerException>("HTTP 503 SERVICE_UNAVAILABLE"))
         )
         assertEquals(
             GeminiBrain.ErrorKind.QUOTA,
@@ -187,5 +205,86 @@ class GeminiBrainTest {
             detail = "ServerException: 500"
         )
         assertTrue(unknownHi.contains("ServerException: 500"))
+    }
+
+    @Test
+    fun `ask retries 503 high demand with exponential backoff and falls back to alternate model`() = runBlocking {
+        val modelsAttempted = mutableListOf<String>()
+        val recordedDelays = mutableListOf<Long>()
+        val brain = GeminiBrain(
+            requestExecutor = { targetModel, _, _, _, _ ->
+                modelsAttempted.add(targetModel)
+                if (targetModel == GeminiBrain.DEFAULT_MODEL_ID) {
+                    throw newFirebaseEx<ServerException>(
+                        "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."
+                    )
+                }
+                "मैं बिल्कुल ठीक हूँ! बताइए, क्या मदद करूँ?"
+            },
+            delayFn = { ms -> recordedDelays.add(ms) }
+        )
+
+        val result = brain.ask("MAX, तुम कैसी हो?")
+        assertTrue(result is GeminiBrain.Result.Success)
+        assertEquals("मैं बिल्कुल ठीक हूँ! बताइए, क्या मदद करूँ?", (result as GeminiBrain.Result.Success).reply)
+        assertEquals(
+            listOf(
+                GeminiBrain.DEFAULT_MODEL_ID,
+                GeminiBrain.DEFAULT_MODEL_ID,
+                GeminiBrain.DEFAULT_MODEL_ID,
+                GeminiBrain.FALLBACK_MODEL_ID
+            ),
+            modelsAttempted
+        )
+        assertEquals(listOf(700L, 1400L), recordedDelays)
+        assertEquals(2, brain.snapshotHistory().size)
+    }
+
+    @Test
+    fun `ask retries transient 429 error with exponential backoff and recovers without faking failures`() = runBlocking {
+        var calls = 0
+        val recordedDelays = mutableListOf<Long>()
+        val recoveringBrain = GeminiBrain(
+            requestExecutor = { _, _, _, _, _ ->
+                calls++
+                if (calls == 1) {
+                    throw RuntimeException("HTTP 429 Too Many Requests")
+                }
+                "Recovered reply"
+            },
+            delayFn = { ms -> recordedDelays.add(ms) }
+        )
+
+        val okResult = recoveringBrain.ask("Hello MAX")
+        assertTrue(okResult is GeminiBrain.Result.Success)
+        assertEquals(listOf(700L), recordedDelays)
+
+        val failingBrain = GeminiBrain(
+            requestExecutor = { _, _, _, _, _ ->
+                throw newFirebaseEx<ServerException>("503 high demand")
+            },
+            delayFn = { _ -> }
+        )
+        val errResult = failingBrain.ask("MAX, तुम कैसी हो?")
+        assertTrue(errResult is GeminiBrain.Result.Error)
+        assertEquals(GeminiBrain.ErrorKind.SERVER_BUSY, (errResult as GeminiBrain.Result.Error).kind)
+        assertTrue(failingBrain.snapshotHistory().isEmpty())
+    }
+
+    @Test
+    fun `ask fails fast without retrying non-transient App Check 403 errors`() = runBlocking {
+        var calls = 0
+        val brain = GeminiBrain(
+            requestExecutor = { _, _, _, _, _ ->
+                calls++
+                throw newFirebaseEx<ServerException>("Firebase App Check token is invalid (403).")
+            },
+            delayFn = { _ -> throw AssertionError("Should not back off on 403 App Check") }
+        )
+
+        val res = brain.ask("Tell me a joke")
+        assertTrue(res is GeminiBrain.Result.Error)
+        assertEquals(GeminiBrain.ErrorKind.APP_CHECK, (res as GeminiBrain.Result.Error).kind)
+        assertEquals(1, calls)
     }
 }

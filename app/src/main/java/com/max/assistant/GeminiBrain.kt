@@ -47,15 +47,26 @@ import kotlin.coroutines.coroutineContext
 
 /**
  * Google Gemini AI conversation engine powered by Firebase AI Logic (no client-side API key).
- * Uses gemini-3.8-flash (free-tier compatible) with streaming, non-streaming/model fallback,
- * multi-turn history, accurate diagnostic error classification, and Hindi / English / Hinglish persona.
+ * Uses gemini-3.5-flash-lite (ultra-fast, high-volume free-tier Flash) with gemini-3.8-flash fallback,
+ * streaming-to-unary recovery, exponential backoff for 429/503 spikes, multi-turn history,
+ * and Hindi / English / Hinglish persona.
  */
 class GeminiBrain(
     private val context: Context? = null,
-    private val modelName: String = DEFAULT_MODEL_ID
+    private val modelName: String = DEFAULT_MODEL_ID,
+    private val fallbackModelName: String = FALLBACK_MODEL_ID,
+    private val requestExecutor: (suspend (
+        targetModel: String,
+        preferUnary: Boolean,
+        history: List<Turn>,
+        prompt: String,
+        onPartial: (String) -> Unit
+    ) -> String)? = null,
+    private val delayFn: suspend (Long) -> Unit = { ms -> delay(ms) }
 ) {
     enum class ErrorKind {
         NETWORK,
+        SERVER_BUSY,
         QUOTA,
         API_KEY,
         APP_CHECK,
@@ -74,6 +85,11 @@ class GeminiBrain(
 
     data class Turn(val role: String, val text: String)
 
+    private sealed interface AttemptOutcome {
+        data class Success(val reply: String, val modelUsed: String) : AttemptOutcome
+        data class Failure(val kind: ErrorKind, val detail: String) : AttemptOutcome
+    }
+
     private val historyLock = Any()
     private val history = mutableListOf<Turn>()
 
@@ -91,7 +107,7 @@ class GeminiBrain(
         )
 
     private val primaryModel by lazy { buildModel(modelName) }
-    private val fallbackModel by lazy { buildModel(FALLBACK_MODEL_ID) }
+    private val fallbackModel by lazy { buildModel(fallbackModelName) }
 
     suspend fun ask(
         userText: String,
@@ -139,118 +155,195 @@ class GeminiBrain(
         )
 
         try {
-            val reply = executeChatRequest(primaryModel, snapshotHistory, trimmed, onPartial)
-            if (reply.isBlank()) {
-                Log.w(TAG, "Gemini ($modelName) returned an empty response.")
-                return@withContext Result.Error(
-                    ErrorKind.UNKNOWN,
-                    formatErrorMessage(
-                        ErrorKind.UNKNOWN,
-                        isHindi,
-                        "Empty response from $modelName"
-                    )
-                )
-            }
-            val elapsedMs = System.currentTimeMillis() - startMs
-            Log.i(TAG, "Gemini response received | model=$modelName | chars=${reply.length} | elapsedMs=$elapsedMs")
-            appendTurn(trimmed, reply)
-            Result.Success(reply, inferEmotion(reply))
-        } catch (e: TimeoutCancellationException) {
-            coroutineContext.ensureActive()
-            val detail = extractDiagnosticDetail(e)
-            Log.e(TAG, "Gemini ($modelName) timed out after streaming + unary fallback: $detail")
-            return@withContext retryWithFallback(
-                snapshotHistory = snapshotHistory,
-                prompt = trimmed,
-                onPartial = onPartial,
-                isHindi = isHindi,
-                startMs = startMs,
-                primaryKind = ErrorKind.TIMEOUT,
-                primaryDetail = detail,
-                preferUnary = true
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val primaryKind = classifyError(e)
-            val detail = extractDiagnosticDetail(e)
-            Log.e(TAG, "Gemini ($modelName) failed [$primaryKind]: $detail")
-            if (primaryKind == ErrorKind.APP_CHECK) {
-                Log.e(
-                    TAG,
-                    "Firebase App Check rejected request (403). Verify active App Check provider & registered debug token or Play Integrity SHA-256 in Firebase Console."
-                )
-            }
-
-            if (primaryKind == ErrorKind.MODEL_UNAVAILABLE ||
-                primaryKind == ErrorKind.NETWORK ||
-                primaryKind == ErrorKind.TIMEOUT
-            ) {
-                if (primaryKind == ErrorKind.NETWORK) {
-                    delay(RETRY_BACKOFF_MS)
-                }
-                return@withContext retryWithFallback(
+            return@withContext withTimeout(TOTAL_ASK_TIMEOUT_MS) {
+                val primaryOutcome = attemptModelWithBackoff(
+                    targetModelId = modelName,
+                    maxAttempts = PRIMARY_MAX_ATTEMPTS,
                     snapshotHistory = snapshotHistory,
                     prompt = trimmed,
                     onPartial = onPartial,
                     isHindi = isHindi,
-                    startMs = startMs,
-                    primaryKind = primaryKind,
-                    primaryDetail = detail,
-                    preferUnary = primaryKind == ErrorKind.TIMEOUT
+                    startPreferUnary = false
                 )
-            }
 
-            Result.Error(primaryKind, formatErrorMessage(primaryKind, isHindi, detail))
+                when (primaryOutcome) {
+                    is AttemptOutcome.Success -> {
+                        val elapsedMs = System.currentTimeMillis() - startMs
+                        Log.i(
+                            TAG,
+                            "Gemini response received | model=${primaryOutcome.modelUsed} | chars=${primaryOutcome.reply.length} | elapsedMs=$elapsedMs"
+                        )
+                        appendTurn(trimmed, primaryOutcome.reply)
+                        Result.Success(primaryOutcome.reply, inferEmotion(primaryOutcome.reply))
+                    }
+                    is AttemptOutcome.Failure -> {
+                        val canFallbackModel = fallbackModelName != modelName &&
+                            shouldFallbackToAlternateModel(primaryOutcome.kind)
+                        if (!canFallbackModel) {
+                            return@withTimeout Result.Error(
+                                primaryOutcome.kind,
+                                formatErrorMessage(primaryOutcome.kind, isHindi, primaryOutcome.detail)
+                            )
+                        }
+
+                        if (context != null && !isNetworkAvailable(context)) {
+                            return@withTimeout Result.Error(
+                                ErrorKind.NETWORK,
+                                formatErrorMessage(ErrorKind.NETWORK, isHindi)
+                            )
+                        }
+
+                        Log.w(
+                            TAG,
+                            "Primary model $modelName exhausted [${primaryOutcome.kind}]; switching to fallback model $fallbackModelName"
+                        )
+                        val fallbackOutcome = attemptModelWithBackoff(
+                            targetModelId = fallbackModelName,
+                            maxAttempts = FALLBACK_MAX_ATTEMPTS,
+                            snapshotHistory = snapshotHistory,
+                            prompt = trimmed,
+                            onPartial = onPartial,
+                            isHindi = isHindi,
+                            startPreferUnary = primaryOutcome.kind == ErrorKind.TIMEOUT
+                        )
+
+                        when (fallbackOutcome) {
+                            is AttemptOutcome.Success -> {
+                                val elapsedMs = System.currentTimeMillis() - startMs
+                                Log.i(
+                                    TAG,
+                                    "Gemini fallback response received | model=${fallbackOutcome.modelUsed} | chars=${fallbackOutcome.reply.length} | elapsedMs=$elapsedMs"
+                                )
+                                appendTurn(trimmed, fallbackOutcome.reply)
+                                Result.Success(
+                                    fallbackOutcome.reply,
+                                    inferEmotion(fallbackOutcome.reply)
+                                )
+                            }
+                            is AttemptOutcome.Failure -> {
+                                Result.Error(
+                                    fallbackOutcome.kind,
+                                    formatErrorMessage(
+                                        fallbackOutcome.kind,
+                                        isHindi,
+                                        fallbackOutcome.detail
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            coroutineContext.ensureActive()
+            val detail = extractDiagnosticDetail(e)
+            Log.e(TAG, "Gemini overall request budget (${TOTAL_ASK_TIMEOUT_MS}ms) timed out: $detail")
+            Result.Error(ErrorKind.TIMEOUT, formatErrorMessage(ErrorKind.TIMEOUT, isHindi, detail))
+        } catch (e: CancellationException) {
+            throw e
         }
     }
 
-    private suspend fun retryWithFallback(
+    private suspend fun attemptModelWithBackoff(
+        targetModelId: String,
+        maxAttempts: Int,
         snapshotHistory: List<Turn>,
         prompt: String,
         onPartial: (String) -> Unit,
         isHindi: Boolean,
-        startMs: Long,
-        primaryKind: ErrorKind,
-        primaryDetail: String,
-        preferUnary: Boolean
-    ): Result {
-        coroutineContext.ensureActive()
-        if (context != null && !isNetworkAvailable(context)) {
-            return Result.Error(ErrorKind.NETWORK, formatErrorMessage(ErrorKind.NETWORK, isHindi))
-        }
-        val targetModel = if (modelName != FALLBACK_MODEL_ID) fallbackModel else primaryModel
-        val targetModelId = if (modelName != FALLBACK_MODEL_ID) FALLBACK_MODEL_ID else modelName
-        return try {
-            Log.i(TAG, "Retrying Gemini request | model=$targetModelId | preferUnary=$preferUnary | reason=$primaryKind")
-            val fallbackReply = executeChatRequest(
-                generativeModel = targetModel,
-                snapshotHistory = snapshotHistory,
-                prompt = prompt,
-                onPartial = onPartial,
-                preferUnary = preferUnary
-            )
-            if (fallbackReply.isNotBlank()) {
-                val elapsedMs = System.currentTimeMillis() - startMs
-                Log.i(TAG, "Gemini retry response received | model=$targetModelId | chars=${fallbackReply.length} | elapsedMs=$elapsedMs")
-                appendTurn(prompt, fallbackReply)
-                Result.Success(fallbackReply, inferEmotion(fallbackReply))
-            } else {
-                Result.Error(primaryKind, formatErrorMessage(primaryKind, isHindi, primaryDetail))
-            }
-        } catch (retryEx: TimeoutCancellationException) {
+        startPreferUnary: Boolean
+    ): AttemptOutcome {
+        var lastKind = ErrorKind.UNKNOWN
+        var lastDetail = ""
+
+        for (attempt in 0 until maxAttempts) {
             coroutineContext.ensureActive()
-            val detail = extractDiagnosticDetail(retryEx)
-            Log.e(TAG, "Gemini retry ($targetModelId) timed out: $detail")
-            Result.Error(ErrorKind.TIMEOUT, formatErrorMessage(ErrorKind.TIMEOUT, isHindi, detail))
-        } catch (retryEx: CancellationException) {
-            throw retryEx
-        } catch (retryEx: Exception) {
-            val retryKind = classifyError(retryEx)
-            val retryDetail = extractDiagnosticDetail(retryEx)
-            Log.e(TAG, "Gemini retry ($targetModelId) also failed [$retryKind]: $retryDetail")
-            Result.Error(retryKind, formatErrorMessage(retryKind, isHindi, retryDetail))
+            if (context != null && !isNetworkAvailable(context)) {
+                return AttemptOutcome.Failure(
+                    ErrorKind.NETWORK,
+                    formatErrorMessage(ErrorKind.NETWORK, isHindi)
+                )
+            }
+
+            try {
+                val reply = sanitizeForSpeech(
+                    performModelExecution(
+                        targetModelId = targetModelId,
+                        preferUnary = startPreferUnary || attempt > 0,
+                        snapshotHistory = snapshotHistory,
+                        prompt = prompt,
+                        onPartial = onPartial
+                    )
+                )
+                if (reply.isNotBlank()) {
+                    return AttemptOutcome.Success(reply, targetModelId)
+                }
+                lastKind = ErrorKind.UNKNOWN
+                lastDetail = "Empty response from $targetModelId"
+                Log.w(TAG, "Gemini ($targetModelId) returned an empty response (attempt ${attempt + 1}/$maxAttempts).")
+            } catch (e: TimeoutCancellationException) {
+                coroutineContext.ensureActive()
+                lastKind = ErrorKind.TIMEOUT
+                lastDetail = extractDiagnosticDetail(e)
+                Log.e(TAG, "Gemini ($targetModelId) timed out (attempt ${attempt + 1}/$maxAttempts): $lastDetail")
+                // Don't repeat slow timeouts on the same model; let caller switch model immediately
+                return AttemptOutcome.Failure(lastKind, lastDetail)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastKind = classifyError(e)
+                lastDetail = extractDiagnosticDetail(e)
+                Log.e(
+                    TAG,
+                    "Gemini ($targetModelId) failed [$lastKind] (attempt ${attempt + 1}/$maxAttempts): $lastDetail"
+                )
+                if (lastKind == ErrorKind.APP_CHECK) {
+                    Log.e(
+                        TAG,
+                        "Firebase App Check rejected request (403). Verify active App Check provider & registered debug token or Play Integrity SHA-256 in Firebase Console."
+                    )
+                }
+                if (!isRetryableSameModel(lastKind)) {
+                    return AttemptOutcome.Failure(lastKind, lastDetail)
+                }
+            }
+
+            if (attempt + 1 < maxAttempts) {
+                val backoffMs = computeBackoffMs(attempt)
+                Log.i(
+                    TAG,
+                    "Backing off ${backoffMs}ms before retry ${attempt + 2}/$maxAttempts on $targetModelId (last=$lastKind)"
+                )
+                delayFn(backoffMs)
+            }
         }
+
+        return AttemptOutcome.Failure(lastKind, lastDetail)
+    }
+
+    private suspend fun performModelExecution(
+        targetModelId: String,
+        preferUnary: Boolean,
+        snapshotHistory: List<Turn>,
+        prompt: String,
+        onPartial: (String) -> Unit
+    ): String {
+        val customExecutor = requestExecutor
+        if (customExecutor != null) {
+            return customExecutor(targetModelId, preferUnary, snapshotHistory, prompt, onPartial)
+        }
+        val model = when (targetModelId) {
+            modelName -> primaryModel
+            fallbackModelName -> fallbackModel
+            else -> buildModel(targetModelId)
+        }
+        return executeChatRequest(
+            generativeModel = model,
+            snapshotHistory = snapshotHistory,
+            prompt = prompt,
+            onPartial = onPartial,
+            preferUnary = preferUnary
+        )
     }
 
     private suspend fun executeChatRequest(
@@ -323,15 +416,36 @@ class GeminiBrain(
 
     companion object {
         private const val TAG = "GeminiBrain"
-        const val DEFAULT_MODEL_ID = "gemini-3.8-flash"
-        const val FALLBACK_MODEL_ID = "gemini-3.5-flash-lite"
+        const val DEFAULT_MODEL_ID = "gemini-3.5-flash-lite"
+        const val FALLBACK_MODEL_ID = "gemini-3.8-flash"
         private const val MAX_HISTORY_TURNS = 10
         private const val STREAM_TIMEOUT_MS = 20_000L
         private const val UNARY_TIMEOUT_MS = 25_000L
         private const val SDK_REQUEST_TIMEOUT_MS = 28_000L
-        private const val RETRY_BACKOFF_MS = 600L
+        private const val TOTAL_ASK_TIMEOUT_MS = 60_000L
+        private const val PRIMARY_MAX_ATTEMPTS = 3
+        private const val FALLBACK_MAX_ATTEMPTS = 2
+        internal const val INITIAL_BACKOFF_MS = 700L
+        internal const val MAX_BACKOFF_MS = 3_500L
 
         internal fun createBackend(): GenerativeBackend = GenerativeBackend.googleAI()
+
+        internal fun computeBackoffMs(attemptIndex: Int): Long {
+            val shift = attemptIndex.coerceIn(0, 6)
+            return (INITIAL_BACKOFF_MS shl shift).coerceAtMost(MAX_BACKOFF_MS)
+        }
+
+        internal fun isRetryableSameModel(kind: ErrorKind): Boolean =
+            kind == ErrorKind.SERVER_BUSY ||
+                kind == ErrorKind.QUOTA ||
+                kind == ErrorKind.NETWORK
+
+        internal fun shouldFallbackToAlternateModel(kind: ErrorKind): Boolean =
+            kind == ErrorKind.SERVER_BUSY ||
+                kind == ErrorKind.QUOTA ||
+                kind == ErrorKind.MODEL_UNAVAILABLE ||
+                kind == ErrorKind.NETWORK ||
+                kind == ErrorKind.TIMEOUT
 
         private val SYSTEM_PROMPT = """
             You are MAX, a cheerful, friendly, intelligent girl AI assistant living on the user's Android phone.
@@ -455,6 +569,13 @@ class GeminiBrain(
 
             // 2. Check text patterns from server / HTTP / Ktor errors before generic IO fallback
             when {
+                combinedText.contains("503") || combinedText.contains("high demand") ||
+                    combinedText.contains("spikes in demand") || combinedText.contains("overloaded") ||
+                    combinedText.contains("service_unavailable") || combinedText.contains("service unavailable") ||
+                    combinedText.contains("temporarily unavailable") || combinedText.contains("server is busy") ||
+                    combinedText.contains("capacity") || combinedText.contains("try again later") ->
+                    return ErrorKind.SERVER_BUSY
+
                 combinedText.contains("429") || combinedText.contains("quota") ||
                     combinedText.contains("resource_exhausted") || combinedText.contains("rate limit") ||
                     combinedText.contains("too many requests") -> return ErrorKind.QUOTA
@@ -543,6 +664,11 @@ class GeminiBrain(
             val cleanDetail = detail?.trim()?.takeIf { it.isNotEmpty() }
             val suffix = if (cleanDetail != null) " ($cleanDetail)" else ""
             return when (kind) {
+                ErrorKind.SERVER_BUSY -> if (isHindi) {
+                    "अभी Gemini सर्वर पर बहुत ट्रैफ़िक (high demand) है। कृपया थोड़ी देर बाद दोबारा कोशिश करें$suffix।"
+                } else {
+                    "Gemini is temporarily experiencing high demand. Please try again shortly$suffix."
+                }
                 ErrorKind.QUOTA -> if (isHindi) {
                     "अभी Gemini की API सीमा पूरी हो गई है। कृपया थोड़ी देर बाद फिर कोशिश करें$suffix।"
                 } else {

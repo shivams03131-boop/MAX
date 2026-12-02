@@ -30,13 +30,18 @@ object CommandRouter {
     }
 
     private val WAKE_PREFIX_REGEX = Regex(
-        "^(?:(?:hey|hi|ok|okay|हे|हाय|हेलो|हैलो|ओके|सुनो)\\s+)?(?:max|मैक्स|मेक्स|मैक्क्स|macs|mex)[,\\s:।-]+",
+        "^(?:(?:hey|hi|hii|ok|okay|hello|हे|हाय|हेलो|हैलो|ओके|सुनो|अरे)\\s+)?(?:max|मैक्स|मेक्स|मैक्क्स|macs|mex|macks)[,\\s:।-]+",
+        RegexOption.IGNORE_CASE
+    )
+    private val WAKE_SUFFIX_REGEX = Regex(
+        "[,\\s]+(?:max|मैक्स|मेक्स|मैक्क्स|macs|mex|macks)\\s*([.?!।]*)$",
         RegexOption.IGNORE_CASE
     )
 
     fun stripLeadingWakePhrase(raw: String): String {
         val trimmed = raw.trim()
-        return WAKE_PREFIX_REGEX.replaceFirst(trimmed, "").trim()
+        val withoutPrefix = WAKE_PREFIX_REGEX.replaceFirst(trimmed, "").trim()
+        return WAKE_SUFFIX_REGEX.replace(withoutPrefix, "$1").trim()
     }
 
     fun handle(
@@ -47,6 +52,9 @@ object CommandRouter {
     ): CommandOutcome {
         val command = stripLeadingWakePhrase(raw)
         val t = command.trim().lowercase().trimEnd('.', '?', '!', '।')
+            .replace(Regex("^(?:please|pls|plz|कृपया|ज़रा|जरा)\\s+"), "")
+            .replace(Regex("\\s+(?:please|pls|plz|कृपया|ना)$"), "")
+            .trim()
         if (t.isBlank()) return CommandOutcome.NotACommand
 
         val hi = command.any { it in '\u0900'..'\u097F' } || isHinglish(t)
@@ -298,12 +306,19 @@ object CommandRouter {
     }
 
     internal fun extractAppToOpen(lower: String): String? {
+        val cleanedInput = lower.trim().trimEnd('.', '?', '!', '।')
+            .replace(Regex("^(?:please|pls|plz|कृपया|ज़रा|जरा)\\s+"), "")
+            .replace(Regex("\\s+(?:please|pls|plz|कृपया|ना)$"), "")
+            .trim()
         val patterns = listOf(
-            Regex("^(.+?)\\s+(?:खोलो|खोल दो|खोलिए|खोल दीजिए|चलाओ|चालू करो|kholo|khol do|chala do|chalao|open karo|open kar do|start karo)$"),
-            Regex("^(?:open|launch|start)\\s+(.+)$")
+            Regex("^(.+?)\\s+(?:खोलो|खोल दो|खोलिए|खोल दीजिए|खोलना है|खोल|चलाओ|चला दो|चालू करो|चालू कर दो|ओपन करो|ओपन कर दो|ओपन|स्टार्ट करो|स्टार्ट|kholo|khol do|kholiye|khol|chala do|chalao|chalu karo|open karo|open kar do|open करो|open कर दो|start karo|start करो|launch karo|launch करो|on karo)$"),
+            Regex("^(?:open|launch|start|खोलो|खोलिए|खोल दो|चलाओ)\\s+(.+)$")
         )
         for (p in patterns) {
-            val match = p.find(lower)?.groupValues?.getOrNull(1)?.trim()
+            val match = p.find(cleanedInput)?.groupValues?.getOrNull(1)?.trim()
+                ?.removeSuffix(" ऐप")
+                ?.removeSuffix(" app")
+                ?.trim()
             if (!match.isNullOrBlank()) return match
         }
         return null
