@@ -71,6 +71,7 @@ class AppCheckInitTest {
             syntheticSecret,
             prefs.getString("com.google.firebase.appcheck.debug.DEBUG_SECRET", null)
         )
+        assertEquals(syntheticSecret, getLocalDebugTokenForSetup(context))
     }
 
     @Test

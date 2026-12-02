@@ -50,6 +50,15 @@ fun ensureAppCheckConfigured(context: Context): Boolean {
     return appCheckConfigured
 }
 
+/**
+ * Returns the device-local App Check debug secret in debug builds (null in release builds)
+ * after ensuring App Check has been initialized. Never logged.
+ */
+fun getLocalDebugTokenForSetup(context: Context): String? {
+    ensureAppCheckConfigured(context)
+    return readVariantDebugSecret(context)
+}
+
 internal fun isAppCheckConfigured(): Boolean = appCheckConfigured
 
 internal fun resetAppCheckConfiguredForTesting() {

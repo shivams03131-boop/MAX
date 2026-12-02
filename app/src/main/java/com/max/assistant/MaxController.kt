@@ -38,6 +38,7 @@ object MaxController {
         val langLabel: String = "हिंदी",
         val pendingCall: PendingCall? = null,
         val needsNotificationAccess: Boolean = false,
+        val needsAppCheckSetup: Boolean = false,
         val voiceSettings: MaxVoice.VoiceSettings = MaxVoice.VoiceSettings(),
         val voiceReport: MaxVoice.VoiceAvailabilityReport = MaxVoice.VoiceAvailabilityReport()
     )
@@ -112,7 +113,13 @@ object MaxController {
             },
             onFinal = { finalText ->
                 consecutiveSpeechErrors = 0
-                _uiState.update { it.copy(errorMessage = null, canRetrySpeech = false) }
+                _uiState.update {
+                    it.copy(
+                        errorMessage = null,
+                        canRetrySpeech = false,
+                        needsAppCheckSetup = false
+                    )
+                }
                 handle(finalText)
             },
             onStatus = { status ->
@@ -221,6 +228,7 @@ object MaxController {
                 isLoadingAi = false,
                 errorMessage = null,
                 canRetrySpeech = false,
+                needsAppCheckSetup = false,
                 haruState = HaruState.LISTENING
             )
         }
@@ -437,7 +445,8 @@ object MaxController {
                 haruState = initialState,
                 isLoadingAi = true,
                 reply = "",
-                errorMessage = null
+                errorMessage = null,
+                needsAppCheckSetup = false
             )
         }
         aiJob = scope.launch {
@@ -447,7 +456,12 @@ object MaxController {
                 }
             ) {
                 is GeminiBrain.Result.Success -> {
-                    _uiState.update { it.copy(isLoadingAi = false) }
+                    _uiState.update {
+                        it.copy(
+                            isLoadingAi = false,
+                            needsAppCheckSetup = false
+                        )
+                    }
                     postSpeechEmotion = result.emotion
                     say(result.reply)
                 }
@@ -457,7 +471,8 @@ object MaxController {
                             isLoadingAi = false,
                             haruState = HaruState.ERROR,
                             errorMessage = result.message,
-                            canRetrySpeech = true
+                            canRetrySpeech = true,
+                            needsAppCheckSetup = result.kind == GeminiBrain.ErrorKind.APP_CHECK
                         )
                     }
                     postSpeechEmotion = HaruState.ERROR

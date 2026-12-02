@@ -482,9 +482,9 @@ class GeminiBrain(
                     "Gemini API key is missing, invalid, or restricted. Check Firebase project credentials$suffix."
                 }
                 ErrorKind.APP_CHECK -> if (isHindi) {
-                    "Firebase App Check सत्यापन असफल रहा (403)। इस APK के लिए App Check debug टोकन या Play/reCAPTCHA सत्यापन आवश्यक है$suffix।"
+                    "Firebase App Check सत्यापन असफल रहा (403)। इस APK के लिए Firebase Console में App Check debug टोकन या Play Integrity सत्यापन आवश्यक है$suffix।"
                 } else {
-                    "Firebase App Check verification failed (403). A registered App Check token is required for this build$suffix."
+                    "Firebase App Check verification failed (403). Register this build's App Check debug token or Play Integrity SHA-256 in Firebase Console$suffix."
                 }
                 ErrorKind.SERVICE_DISABLED -> if (isHindi) {
                     "इस Firebase प्रोजेक्ट में Gemini / Firebase AI Logic सेवा सक्रिय नहीं है या कॉन्फ़िगरेशन अधूरा है$suffix।"

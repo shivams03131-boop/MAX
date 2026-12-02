@@ -48,4 +48,7 @@
     <string name="voice_test_hi">Hindi Test</string>
     <string name="voice_test_en">English Test</string>
     <string name="voice_close">Done</string>
+    <string name="btn_copy_debug_token">Debug Token कॉपी करें</string>
+    <string name="msg_debug_token_copied">Debug Token कॉपी हो गया! Firebase Console → App Check → Manage debug tokens में पेस्ट करें।</string>
+    <string name="msg_debug_token_unavailable">Debug Token अभी तैयार नहीं है। कृपया दोबारा कोशिश करें।</string>
 </resources>

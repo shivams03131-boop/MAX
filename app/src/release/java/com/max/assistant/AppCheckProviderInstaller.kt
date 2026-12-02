@@ -33,3 +33,6 @@ internal fun installAppCheckProvider(context: Context, intent: Intent?): Boolean
         }
     return true
 }
+
+/** Release builds never have a debug secret. */
+internal fun readVariantDebugSecret(context: Context): String? = null
