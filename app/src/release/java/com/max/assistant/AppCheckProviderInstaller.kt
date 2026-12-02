@@ -18,19 +18,6 @@ internal fun installAppCheckProvider(context: Context, intent: Intent?): Boolean
         PlayIntegrityAppCheckProviderFactory.getInstance()
     )
     Log.i(TAG, "PlayIntegrityAppCheckProviderFactory installed for release build (${context.packageName}).")
-
-    appCheck.getAppCheckToken(false)
-        .addOnSuccessListener { token ->
-            Log.d(TAG, "Play Integrity App Check token acquired (expiresAtMs=${token.expireTimeMillis}).")
-        }
-        .addOnFailureListener { ex ->
-            val safeReason = GeminiBrain.redactSensitiveInfo(ex.message.orEmpty())
-            Log.e(
-                TAG,
-                "Play Integrity App Check token exchange failed (${ex::class.java.simpleName}: $safeReason). " +
-                    "Verify release SHA-256 certificate and Play Integrity linking in Firebase Console / Google Play Console."
-            )
-        }
     return true
 }
 

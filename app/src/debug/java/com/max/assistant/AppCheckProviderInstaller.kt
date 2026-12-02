@@ -54,22 +54,6 @@ internal fun installAppCheckProvider(context: Context, intent: Intent?): Boolean
         TAG,
         "DebugAppCheckProviderFactory installed for debug build (${context.packageName})."
     )
-
-    // Pre-fetch once in debug builds so Firebase SDK logs the local UUID if needed and surfaces 403 errors early
-    // without logging raw tokens or secrets.
-    appCheck.getAppCheckToken(false)
-        .addOnSuccessListener { token ->
-            Log.d(TAG, "Debug App Check token acquired (expiresAtMs=${token.expireTimeMillis}).")
-        }
-        .addOnFailureListener { ex ->
-            val safeReason = GeminiBrain.redactSensitiveInfo(ex.message.orEmpty())
-            Log.e(
-                TAG,
-                "Debug App Check token exchange failed (${ex::class.java.simpleName}: $safeReason). " +
-                    "Verify that the debug UUID logged under tag 'DebugAppCheckProvider' " +
-                    "(or GitHub secret APP_CHECK_DEBUG_TOKEN) is registered in Firebase Console -> App Check for ${context.packageName}."
-            )
-        }
     return true
 }
 
