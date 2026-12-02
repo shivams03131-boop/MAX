@@ -244,6 +244,95 @@ class GeminiBrain(
         }
     }
 
+    /**
+     * Generates a single short, respectful comment draft for YouTube/Instagram without
+     * polluting MAX's conversational chat history or auto-posting anything.
+     */
+    suspend fun draftSocialComment(
+        platform: String,
+        topicHint: String,
+        isHindi: Boolean
+    ): Result = withContext(Dispatchers.IO) {
+        if (context != null) {
+            if (!isNetworkAvailable(context)) {
+                return@withContext Result.Error(
+                    ErrorKind.NETWORK,
+                    formatErrorMessage(ErrorKind.NETWORK, isHindi)
+                )
+            }
+            if (!ensureFirebaseInitialized(context)) {
+                return@withContext Result.Error(
+                    ErrorKind.SERVICE_DISABLED,
+                    formatErrorMessage(ErrorKind.SERVICE_DISABLED, isHindi, "FirebaseApp not initialized")
+                )
+            }
+            ensureAppCheckConfigured(context)
+        }
+
+        val langInstruction = if (isHindi) {
+            "Write a natural, warm, polite 1-sentence comment in Hindi or Hinglish."
+        } else {
+            "Write a natural, warm, polite 1-sentence comment in English."
+        }
+        val prompt = """
+            Draft ONE short $platform comment (no hashtags spam, no emojis, plain text only) ready for user review before posting.
+            User instruction: "$topicHint"
+            $langInstruction
+            Output ONLY the exact comment text with no quotes or prefix.
+        """.trimIndent()
+
+        return@withContext try {
+            withTimeout(TOTAL_ASK_TIMEOUT_MS) {
+                when (
+                    val primary = attemptModelWithBackoff(
+                        targetModelId = modelName,
+                        maxAttempts = PRIMARY_MAX_ATTEMPTS,
+                        snapshotHistory = emptyList(),
+                        prompt = prompt,
+                        onPartial = {},
+                        isHindi = isHindi,
+                        startPreferUnary = true
+                    )
+                ) {
+                    is AttemptOutcome.Success -> Result.Success(primary.reply.trim('"', '\''), HaruState.HAPPY)
+                    is AttemptOutcome.Failure -> {
+                        if (fallbackModelName != modelName && shouldFallbackToAlternateModel(primary.kind)) {
+                            when (
+                                val fallback = attemptModelWithBackoff(
+                                    targetModelId = fallbackModelName,
+                                    maxAttempts = FALLBACK_MAX_ATTEMPTS,
+                                    snapshotHistory = emptyList(),
+                                    prompt = prompt,
+                                    onPartial = {},
+                                    isHindi = isHindi,
+                                    startPreferUnary = true
+                                )
+                            ) {
+                                is AttemptOutcome.Success ->
+                                    Result.Success(fallback.reply.trim('"', '\''), HaruState.HAPPY)
+                                is AttemptOutcome.Failure ->
+                                    Result.Error(
+                                        fallback.kind,
+                                        formatErrorMessage(fallback.kind, isHindi, fallback.detail)
+                                    )
+                            }
+                        } else {
+                            Result.Error(
+                                primary.kind,
+                                formatErrorMessage(primary.kind, isHindi, primary.detail)
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            coroutineContext.ensureActive()
+            Result.Error(ErrorKind.TIMEOUT, formatErrorMessage(ErrorKind.TIMEOUT, isHindi, extractDiagnosticDetail(e)))
+        } catch (e: CancellationException) {
+            throw e
+        }
+    }
+
     private suspend fun attemptModelWithBackoff(
         targetModelId: String,
         maxAttempts: Int,

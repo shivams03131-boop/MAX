@@ -25,7 +25,8 @@ class SpeechListener(
         val code: Int,
         val message: String,
         val isRetryable: Boolean,
-        val isPermissionError: Boolean = false
+        val isPermissionError: Boolean = false,
+        val isSilenceTimeout: Boolean = false
     )
 
     private var recognizer: SpeechRecognizer? = null
@@ -73,7 +74,15 @@ class SpeechListener(
         isListeningActive = true
         lastPartialText = null
         speechStarted = false
-        recognizer = SpeechRecognizer.createSpeechRecognizer(context).also { r ->
+        recognizer = try {
+            SpeechRecognizer.createSpeechRecognizer(context)
+        } catch (_: Exception) {
+            isListeningActive = false
+            val info = mapSpeechError(SpeechRecognizer.ERROR_CLIENT, isHindiSelected())
+            onStatus("error:client")
+            onErrorInfo(info)
+            return
+        }.also { r ->
             r.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) = onStatus("listening")
                 override fun onBeginningOfSpeech() {
@@ -176,12 +185,14 @@ class SpeechListener(
             SpeechRecognizer.ERROR_NO_MATCH -> SpeechErrorInfo(
                 code = errorCode,
                 message = if (isHindi) "आवाज़ साफ समझ नहीं आई। दोबारा बोलिए।" else "Didn't catch that clearly. Please try speaking again.",
-                isRetryable = true
+                isRetryable = true,
+                isSilenceTimeout = true
             )
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> SpeechErrorInfo(
                 code = errorCode,
                 message = if (isHindi) "कोई आवाज़ नहीं सुनाई दी।" else "No speech detected. Tap speak to try again.",
-                isRetryable = true
+                isRetryable = true,
+                isSilenceTimeout = true
             )
             SpeechRecognizer.ERROR_AUDIO -> SpeechErrorInfo(
                 code = errorCode,

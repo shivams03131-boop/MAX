@@ -24,11 +24,23 @@ object CommandRouter {
             val prompt: String
         ) : CommandOutcome
 
+        data class NeedsContactDisambiguation(
+            val candidates: List<PhoneActions.ContactCandidate>,
+            val prompt: String
+        ) : CommandOutcome
+
         data class NeedsAppDisambiguation(
             val choices: List<UniversalAppLauncher.AppChoice>,
             val prompt: String
         ) : CommandOutcome
 
+        data class NeedsSocialCommentDraft(
+            val platform: String,
+            val topicHint: String,
+            val isHindi: Boolean
+        ) : CommandOutcome
+
+        data class StopBackgroundListening(val reply: String) : CommandOutcome
         data class NeedsNotificationAccess(val prompt: String) : CommandOutcome
         data class Greeting(val cleanText: String) : CommandOutcome
         data object NotACommand : CommandOutcome
@@ -49,12 +61,44 @@ object CommandRouter {
         return WAKE_SUFFIX_REGEX.replace(withoutPrefix, "$1").trim()
     }
 
+    fun isStopVoiceCommand(raw: String): Boolean {
+        val norm = raw.trim().lowercase()
+            .replace(Regex("[,?!।.]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return norm in setOf(
+            "stop max",
+            "max stop",
+            "stop listening max",
+            "max stop listening",
+            "stop listening",
+            "स्टॉप मैक्स",
+            "मैक्स स्टॉप",
+            "मैक्स सुनना बंद करो",
+            "सुनना बंद करो",
+            "सुनना बंद",
+            "सुनना बंद कर दो",
+            "लिसनिंग बंद करो"
+        )
+    }
+
     fun handle(
         ctx: Context,
         raw: String,
         nowTime: LocalTime = LocalTime.now(),
         nowDate: LocalDate = LocalDate.now()
     ): CommandOutcome {
+        val rawLower = raw.trim().lowercase()
+        val rawHi = raw.any { it in '\u0900'..'\u097F' } || isHinglish(rawLower)
+        if (isStopVoiceCommand(raw)) {
+            val stopMsg = if (rawHi) {
+                "ठीक है, बैकग्राउंड लिसनिंग बंद कर रही हूँ।"
+            } else {
+                "Okay, stopping background voice listening."
+            }
+            return CommandOutcome.StopBackgroundListening(stopMsg)
+        }
+
         val command = stripLeadingWakePhrase(raw)
         val t = command.trim().lowercase().trimEnd('.', '?', '!', '।')
             .replace(Regex("^(?:please|pls|plz|कृपया|ज़रा|जरा)\\s+"), "")
@@ -152,7 +196,7 @@ object CommandRouter {
             }
         }
 
-        // --- Calls (answer / end / confirmation-gated outgoing call) ---
+        // --- Calls (answer / end / confirmation-gated outgoing call or dial) ---
         if (has(
                 "कॉल उठा", "कॉल रिसीव", "फोन उठा", "फ़ोन उठा", "कॉल रिसिव",
                 "answer the call", "answer call", "receive call", "receive the call",
@@ -189,13 +233,28 @@ object CommandRouter {
                         displayName = lookup.displayName,
                         number = lookup.number,
                         prompt = msg(
-                            "क्या मैं ${lookup.displayName} (${lookup.number}) को कॉल करूँ? हाँ बोलिए या बटन दबाइए।",
-                            "Do you want me to call ${lookup.displayName} at ${lookup.number}? Please confirm."
+                            "क्या मैं ${lookup.displayName} (${lookup.number}) के लिए डायल करूँ? हाँ बोलिए या बटन दबाइए।",
+                            "Should I dial ${lookup.displayName} at ${lookup.number}? Say yes or tap to confirm."
                         )
                     )
-                PhoneActions.CallLookupResult.NoPermission ->
+                is PhoneActions.CallLookupResult.MultipleMatches -> {
+                    val summary = lookup.candidates.take(4).joinToString(", ") {
+                        "${it.displayName} (${it.number})"
+                    }
+                    CommandOutcome.NeedsContactDisambiguation(
+                        candidates = lookup.candidates,
+                        prompt = msg(
+                            "एक से ज़्यादा कॉन्टैक्ट मिले: $summary। बताइए किसे डायल करना है?",
+                            "I found multiple matching contacts: $summary. Which one should I dial?"
+                        )
+                    )
+                }
+                PhoneActions.CallLookupResult.NoContactsPermission ->
                     CommandOutcome.Handled(
-                        msg("कॉल या कॉन्टैक्ट की अनुमति दीजिए।", "Please allow call and contacts permissions."),
+                        msg(
+                            "कॉन्टैक्ट खोजने के लिए Contacts अनुमति दीजिए, या सीधे नंबर बोलकर डायल करें।",
+                            "Please allow Contacts permission to search your contacts, or speak a phone number to dial."
+                        ),
                         HaruState.SAD
                     )
                 PhoneActions.CallLookupResult.NotFound ->
@@ -203,6 +262,90 @@ object CommandRouter {
                         msg("कॉन्टैक्ट में $callName नहीं मिला।", "I couldn't find $callName in your contacts."),
                         HaruState.SAD
                     )
+            }
+        }
+
+        // --- Social Media Interaction (YouTube & Instagram navigation + confirmation-gated comments) ---
+        if (has(
+                "कमेंट सेक्शन", "कमेंट खोलो", "comment section", "open comments",
+                "open comment", "comments kholo", "comment kholo"
+            )
+        ) {
+            if (acc == null) return CommandOutcome.Handled(needAcc, HaruState.SAD)
+            return when (val socialResult = acc.openCommentsSection()) {
+                MaxAccessibilityService.SocialActionResult.Success ->
+                    CommandOutcome.Handled(
+                        msg("कमेंट सेक्शन खोल रही हूँ।", "Opening the comments section."),
+                        HaruState.HAPPY
+                    )
+                is MaxAccessibilityService.SocialActionResult.SecurityOrLoginBlocked ->
+                    CommandOutcome.Handled(
+                        msg(
+                            "यहाँ लॉगिन या सुरक्षा सत्यापन (${socialResult.reason}) दिख रहा है। कृपया इसे खुद पूरा करें।",
+                            "A login or security verification (${socialResult.reason}) is active. Please complete it manually."
+                        ),
+                        HaruState.SAD
+                    )
+                MaxAccessibilityService.SocialActionResult.TargetNotFound ->
+                    CommandOutcome.Handled(
+                        msg(
+                            "स्क्रीन पर कमेंट सेक्शन नहीं मिला। पहले वीडियो खोलिए।",
+                            "I couldn't find the comments section on screen. Please open the video first."
+                        ),
+                        HaruState.SAD
+                    )
+            }
+        }
+
+        if (isBulkOrSpamCommentRequest(t)) {
+            return CommandOutcome.Handled(
+                msg(
+                    "मैं स्पैम या एक साथ कई कमेंट ऑटो-पोस्ट नहीं कर सकती। किसी एक वीडियो के लिए कमेंट तैयार करने को बोलिए।",
+                    "I cannot automate mass comments or spam. Ask me to prepare one comment for your review instead."
+                ),
+                HaruState.SAD
+            )
+        }
+
+        if (isCommentDraftRequest(t)) {
+            val platform = when {
+                has("instagram", "insta", "reel", "इंस्टाग्राम", "इंस्टा", "रील") -> "Instagram"
+                else -> "YouTube"
+            }
+            return CommandOutcome.NeedsSocialCommentDraft(
+                platform = platform,
+                topicHint = command,
+                isHindi = hi
+            )
+        }
+
+        val ytQuery = extractYouTubeSearchQuery(t)
+        if (!ytQuery.isNullOrBlank()) {
+            return if (PhoneActions.openYouTubeSearch(ctx, ytQuery)) {
+                CommandOutcome.Handled(
+                    msg("YouTube पर \"$ytQuery\" खोज रही हूँ।", "Searching YouTube for \"$ytQuery\"."),
+                    HaruState.HAPPY
+                )
+            } else {
+                CommandOutcome.Handled(
+                    msg("YouTube खोलने में दिक्कत आई।", "I couldn't open YouTube right now."),
+                    HaruState.SAD
+                )
+            }
+        }
+
+        val igSection = extractInstagramSectionQuery(t)
+        if (igSection != null) {
+            return if (PhoneActions.openInstagramSection(ctx, igSection)) {
+                CommandOutcome.Handled(
+                    msg("Instagram खोल रही हूँ।", "Opening Instagram."),
+                    HaruState.HAPPY
+                )
+            } else {
+                CommandOutcome.Handled(
+                    msg("Instagram ऐप नहीं मिला।", "I couldn't open Instagram."),
+                    HaruState.SAD
+                )
             }
         }
 
@@ -281,7 +424,7 @@ object CommandRouter {
             return CommandOutcome.Handled(msg("ठीक है।", "Okay."), HaruState.IDLE)
         }
 
-        // --- Open Installed App (Universal Android 11-15 PackageManager discovery) ---
+        // --- Open Installed App (Universal Android 8-16+ PackageManager discovery) ---
         val appName = extractAppToOpen(t)
         if (!appName.isNullOrBlank()) {
             when (val launchOutcome = PhoneActions.openAppDetailed(ctx, appName)) {
@@ -348,15 +491,64 @@ object CommandRouter {
 
     internal fun extractCallTarget(lower: String): String? {
         val patterns = listOf(
-            Regex("(.+?)\\s*को\\s*(?:कॉल|फोन|फ़ोन|call)(?:\\s*(?:करो|लगाओ|लगाइए|करिए))?"),
-            Regex("(.+?)\\s+ko\\s+(?:call|phone)(?:\\s+(?:karo|lagao))?"),
-            Regex("(?:call|phone)\\s+(.+)")
+            Regex("(.+?)\\s*(?:को|पर|पे)\\s*(?:कॉल|फोन|फ़ोन|डायल|call)(?:\\s*(?:करो|कर दो|लगाओ|लगा दो|लगाइए|करिए))?"),
+            Regex("(.+?)\\s+(?:ko|par|pe)\\s+(?:call|phone|dial)(?:\\s+(?:karo|kar do|lagao|laga do))?"),
+            Regex("(?:call|phone|dial)\\s+(.+)"),
+            Regex("(?:कॉल|फोन|फ़ोन|डायल)\\s+(?:लगाओ|करो)?\\s*(.+)")
+        )
+        for (p in patterns) {
+            val match = p.find(lower)?.groupValues?.getOrNull(1)?.trim()
+                ?.removeSuffix(" नंबर")
+                ?.removeSuffix(" number")
+                ?.trim()
+            if (!match.isNullOrBlank()) return match
+        }
+        return null
+    }
+
+    internal fun extractYouTubeSearchQuery(lower: String): String? {
+        val patterns = listOf(
+            Regex("(?:youtube|यूट्यूब)\\s*(?:पर|पे|par|pe)\\s+(.+?)\\s+(?:सर्च करो|सर्च|खोजो|चलाओ|दिखाओ|खोलो|play|search|open|video|videos|gaana)$"),
+            Regex("(?:youtube|यूट्यूब)\\s*(?:पर|पे|par|pe)\\s+(.+)"),
+            Regex("(?:search|play|find|open)\\s+(.+?)\\s+(?:on|in)\\s+youtube$")
+        )
+        for (p in patterns) {
+            val match = p.find(lower)?.groupValues?.getOrNull(1)?.trim()
+            if (!match.isNullOrBlank()) {
+                val cleaned = match.removePrefix("video").removePrefix("videos").trim()
+                if (cleaned.isNotBlank() && cleaned !in setOf("app", "ऐप")) return cleaned
+            }
+        }
+        return null
+    }
+
+    internal fun extractInstagramSectionQuery(lower: String): String? {
+        val patterns = listOf(
+            Regex("(?:instagram|insta|इंस्टाग्राम|इंस्टा)\\s*(?:पर|पे|par|pe)\\s+(.+?)(?:\\s+(?:खोलो|चलाओ|दिखाओ|open|kholo))?$"),
+            Regex("(?:open|play)\\s+instagram\\s+(reels?)")
         )
         for (p in patterns) {
             val match = p.find(lower)?.groupValues?.getOrNull(1)?.trim()
             if (!match.isNullOrBlank()) return match
         }
         return null
+    }
+
+    internal fun isCommentDraftRequest(lower: String): Boolean {
+        val triggers = listOf(
+            "write a comment", "prepare a comment", "draft a comment", "suggest a comment",
+            "comment likho", "comment banao", "comment draft", "comment suggest", "comment ready",
+            "कमेंट लिखो", "कमेंट बनाओ", "कमेंट तैयार", "कमेंट ड्राफ्ट", "अच्छा कमेंट"
+        )
+        return triggers.any { lower.contains(it) }
+    }
+
+    internal fun isBulkOrSpamCommentRequest(lower: String): Boolean {
+        val bulkMarkers = listOf(
+            "spam", "mass comment", "auto comment", "all videos", "every video", "multiple comments",
+            "स्पैम", "हर वीडियो", "सभी वीडियो", "लगातार कमेंट", "10 कमेंट", "100 कमेंट"
+        )
+        return bulkMarkers.any { lower.contains(it) }
     }
 
     internal fun extractAppToOpen(lower: String): String? {
@@ -405,7 +597,7 @@ object CommandRouter {
         val padded = " $lower "
         return listOf(
             " kholo ", " karo ", " batao ", " mujhe ", " lagao ",
-            " sunao ", " padho ", " badhao ", " kam ", " roko ", " chalao ", " ko "
+            " sunao ", " padho ", " badhao ", " kam ", " roko ", " chalao ", " ko ", " par ", " likho "
         ).any { padded.contains(it) }
     }
 }

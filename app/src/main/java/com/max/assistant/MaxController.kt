@@ -2,6 +2,7 @@ package com.max.assistant
 
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,14 +16,35 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Coordinates speech recognition, wake-word gating, Android command routing,
- * Gemini AI responses, female Hindi/English TTS, and Haru's animation state machine.
+ * Coordinates speech recognition, local wake-word gating (Hey MAX / Hello MAX / Stop MAX),
+ * Android command routing, Gemini AI responses, female Hindi/English TTS, and Haru's animation state machine.
  */
 object MaxController {
 
     data class PendingCall(
         val displayName: String,
-        val number: String
+        val number: String,
+        val canDirectCall: Boolean = false
+    )
+
+    data class PendingSocialComment(
+        val platform: String,
+        val draftText: String,
+        val topicHint: String,
+        val isHindi: Boolean,
+        val postedOnce: Boolean = false
+    )
+
+    enum class WakeAction {
+        NONE,
+        WAKE_AND_LISTEN,
+        WAKE_WITH_COMMAND,
+        STOP_LISTENING
+    }
+
+    data class WakeMatch(
+        val action: WakeAction,
+        val commandText: String = ""
     )
 
     data class UiState(
@@ -37,9 +59,12 @@ object MaxController {
         val wakeWordOn: Boolean = true,
         val langLabel: String = "हिंदी",
         val pendingCall: PendingCall? = null,
+        val pendingContacts: List<PhoneActions.ContactCandidate> = emptyList(),
         val pendingAppChoices: List<UniversalAppLauncher.AppChoice> = emptyList(),
+        val pendingComment: PendingSocialComment? = null,
         val needsNotificationAccess: Boolean = false,
         val needsAppCheckSetup: Boolean = false,
+        val batteryOptimizationIgnored: Boolean = true,
         val voiceSettings: MaxVoice.VoiceSettings = MaxVoice.VoiceSettings(),
         val voiceReport: MaxVoice.VoiceAvailabilityReport = MaxVoice.VoiceAvailabilityReport()
     )
@@ -62,19 +87,34 @@ object MaxController {
     private var emotionResetJob: Job? = null
     private var waveJob: Job? = null
     private var aiJob: Job? = null
+    private var relistenJob: Job? = null
 
-    // Duplicate command suppression & bounded retry backoff
+    // Duplicate command suppression & bounded non-silence retry backoff
     private var lastCommandNormalized: String = ""
     private var lastCommandTimestampMs: Long = 0L
     private var lastCommandFailed: Boolean = false
     private var inFlightAiNormalized: String? = null
-    private var consecutiveSpeechErrors: Int = 0
+    internal var consecutiveSpeechErrors: Int = 0
+        private set
 
-    private val wakeWords = listOf("max", "मैक्स", "मेक्स", "मैक्क्स", "macs", "mex")
-    private val fillers = listOf("hey", "hi", "ok", "okay", "हे", "हाय", "ओके", "ए")
+    private val WAKE_GREET_WORD_REGEX = Regex(
+        "(?:^|\\s)(?:hey|hello|hi|ok|okay|हे|हाय|हेलो|हैलो|ओके|सुनो|अरे)\\s+(?:max|मैक्स|मेक्स|मैक्क्स|macs|mex|macks)(?:\\s|[,.?!।]|$)",
+        RegexOption.IGNORE_CASE
+    )
+    private val STANDALONE_MAX_PREFIX_REGEX = Regex(
+        "^(?:max|मैक्स|मेक्स|मैक्क्स|macs|mex|macks)(?:\\s|[,.?!।]|$)",
+        RegexOption.IGNORE_CASE
+    )
+    private val STANDALONE_MAX_ANYWHERE_REGEX = Regex(
+        "(?:^|\\s)(?:max|मैक्स|मेक्स|मैक्क्स|macs|mex|macks)(?:\\s|[,.?!।]|$)",
+        RegexOption.IGNORE_CASE
+    )
 
     fun init(ctx: Context) {
-        if (ready) return
+        if (ready) {
+            refreshDeviceStates(ctx)
+            return
+        }
         ready = true
         app = ctx.applicationContext
         brain = GeminiBrain(context = app)
@@ -83,6 +123,7 @@ object MaxController {
             app,
             onStart = {
                 speaking = true
+                relistenJob?.cancel()
                 emotionResetJob?.cancel()
                 _uiState.update {
                     it.copy(
@@ -106,6 +147,7 @@ object MaxController {
             }
         )
         _uiState.update { it.copy(voiceSettings = voice.getSettings()) }
+        refreshDeviceStates(app)
 
         speech = SpeechListener(
             app,
@@ -142,33 +184,92 @@ object MaxController {
                 }
             },
             onErrorInfo = { info ->
-                if (!speaking) {
-                    _uiState.update {
-                        it.copy(
-                            haruState = if (_uiState.value.conversationOn) HaruState.IDLE else HaruState.ERROR,
-                            errorMessage = if (_uiState.value.conversationOn) null else info.message,
-                            canRetrySpeech = info.isRetryable
-                        )
-                    }
-                }
-                if (info.isPermissionError) {
-                    setConversation(false)
-                } else if (_uiState.value.conversationOn && info.isRetryable) {
-                    consecutiveSpeechErrors++
-                    if (consecutiveSpeechErrors <= MAX_AUTO_RETRIES) {
-                        val backoff = (700L * consecutiveSpeechErrors).coerceAtMost(3500L)
-                        relisten(backoff)
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                errorMessage = info.message,
-                                canRetrySpeech = true
-                            )
-                        }
-                    }
-                }
+                handleSpeechErrorInfo(info)
             }
         )
+    }
+
+    internal fun handleSpeechErrorInfo(info: SpeechListener.SpeechErrorInfo) {
+        val state = _uiState.value
+        if (info.isPermissionError) {
+            consecutiveSpeechErrors = 0
+            _uiState.update {
+                it.copy(
+                    haruState = HaruState.ERROR,
+                    errorMessage = info.message,
+                    canRetrySpeech = false
+                )
+            }
+            if (state.conversationOn && ready) {
+                ListenService.stop(app)
+            }
+            return
+        }
+
+        if (state.conversationOn) {
+            if (info.isSilenceTimeout) {
+                // Quiet intervals while waiting for "Hey MAX" are normal: keep Always-Listen alive indefinitely.
+                consecutiveSpeechErrors = 0
+                if (!speaking && !state.isLoadingAi) {
+                    _uiState.update { it.copy(haruState = HaruState.IDLE, errorMessage = null, canRetrySpeech = false) }
+                }
+                relisten(SILENCE_RELISTEN_DELAY_MS)
+                return
+            }
+
+            if (info.isRetryable) {
+                consecutiveSpeechErrors++
+                if (consecutiveSpeechErrors <= MAX_REAL_ERROR_RETRIES) {
+                    val backoff = (1000L shl (consecutiveSpeechErrors - 1).coerceAtMost(3)).coerceAtMost(8000L)
+                    if (!speaking) {
+                        _uiState.update { it.copy(haruState = HaruState.IDLE, errorMessage = null) }
+                    }
+                    relisten(backoff)
+                    return
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    haruState = HaruState.ERROR,
+                    errorMessage = info.message,
+                    canRetrySpeech = info.isRetryable
+                )
+            }
+        } else if (!speaking) {
+            _uiState.update {
+                it.copy(
+                    haruState = HaruState.ERROR,
+                    errorMessage = info.message,
+                    canRetrySpeech = info.isRetryable
+                )
+            }
+        }
+    }
+
+    fun refreshDeviceStates(ctx: Context = if (ready) app else throw IllegalStateException()) {
+        val ignored = isIgnoringBatteryOptimizations(ctx)
+        _uiState.update { it.copy(batteryOptimizationIgnored = ignored) }
+    }
+
+    internal fun isIgnoringBatteryOptimizations(ctx: Context): Boolean {
+        return try {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+            pm.isIgnoringBatteryOptimizations(ctx.packageName)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    fun openBatteryOptimizationSettings(ctx: Context) {
+        try {
+            ctx.startActivity(
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (_: Exception) {
+            PhoneActions.openSettings(ctx)
+        }
     }
 
     private fun scheduleReturnToIdle(delayMs: Long = 1800L) {
@@ -182,17 +283,19 @@ object MaxController {
         }
     }
 
-    /** True while MAX waits silently for its wake word in Always-Listen mode. */
+    /** True while MAX waits locally for "Hey MAX" / "Hello MAX" / "Stop MAX" in Always-Listen mode. */
     private fun gated(): Boolean {
         val state = _uiState.value
         return state.conversationOn && state.wakeWordOn && !manual && !awaitingCommand
     }
 
-    private fun relisten(delayMs: Long = 300) {
+    private fun relisten(delayMs: Long = 350L) {
+        relistenJob?.cancel()
         if (!_uiState.value.conversationOn) return
-        scope.launch {
+        relistenJob = scope.launch {
             delay(delayMs)
-            if (_uiState.value.conversationOn && !speaking) {
+            val state = _uiState.value
+            if (state.conversationOn && !speaking && !state.isLoadingAi) {
                 speech.start()
             }
         }
@@ -221,6 +324,7 @@ object MaxController {
 
     fun listenOnce() {
         if (!ready) return
+        relistenJob?.cancel()
         emotionResetJob?.cancel()
         aiJob?.cancel()
         consecutiveSpeechErrors = 0
@@ -239,11 +343,18 @@ object MaxController {
     }
 
     fun retryListening() {
-        listenOnce()
+        if (_uiState.value.conversationOn) {
+            consecutiveSpeechErrors = 0
+            relisten(150L)
+        } else {
+            listenOnce()
+        }
     }
 
     fun setConversation(on: Boolean) {
         if (!ready) return
+        val wasOn = _uiState.value.conversationOn
+        relistenJob?.cancel()
         _uiState.update {
             it.copy(
                 conversationOn = on,
@@ -255,7 +366,10 @@ object MaxController {
         manual = false
         consecutiveSpeechErrors = 0
         if (on) {
-            speech.start()
+            ListenService.updateNotification(app, ListenService.currentSubtitle(app))
+            if (!wasOn || !speaking) {
+                speech.start()
+            }
         } else {
             aiJob?.cancel()
             inFlightAiNormalized = null
@@ -269,6 +383,9 @@ object MaxController {
     fun toggleWakeWord() {
         awaitingCommand = false
         _uiState.update { it.copy(wakeWordOn = !it.wakeWordOn) }
+        if (ready && _uiState.value.conversationOn) {
+            ListenService.updateNotification(app, ListenService.currentSubtitle(app))
+        }
     }
 
     fun toggleLanguage() {
@@ -296,22 +413,66 @@ object MaxController {
         say("Hello! Here is a quick test of my English voice.")
     }
 
-    fun confirmPendingCall() {
+    fun selectPendingContact(candidate: PhoneActions.ContactCandidate) {
+        val canDirectCall = ready && PhoneActions.hasCallPhonePermission(app)
+        val isHindi = !ready || speech.isHindiSelected()
+        _uiState.update {
+            it.copy(
+                pendingContacts = emptyList(),
+                pendingCall = PendingCall(
+                    displayName = candidate.displayName,
+                    number = candidate.number,
+                    canDirectCall = canDirectCall
+                )
+            )
+        }
+        postSpeechEmotion = HaruState.LISTENING
+        if (ready) {
+            say(
+                if (isHindi) "${candidate.displayName} (${candidate.number}) के लिए डायल करूँ? हाँ बोलिए या बटन दबाइए।"
+                else "Should I dial ${candidate.displayName} at ${candidate.number}? Say yes or tap to confirm."
+            )
+        }
+    }
+
+    fun cancelPendingContacts() {
+        if (_uiState.value.pendingContacts.isEmpty()) return
+        _uiState.update { it.copy(pendingContacts = emptyList()) }
+        postSpeechEmotion = HaruState.IDLE
+        if (ready) {
+            say(
+                if (speech.isHindiSelected()) "ठीक है, कॉन्टैक्ट चुनना रद्द कर दिया।"
+                else "Okay, contact selection cancelled."
+            )
+        }
+    }
+
+    fun confirmPendingCall(useDirectCall: Boolean = false) {
         val pending = _uiState.value.pendingCall ?: return
         _uiState.update { it.copy(pendingCall = null) }
+        if (!ready) return
         val isHindi = speech.isHindiSelected()
-        val launched = PhoneActions.executeConfirmedCall(app, pending.number)
+        val launched = PhoneActions.executeConfirmedCall(
+            ctx = app,
+            number = pending.number,
+            preferDirectCall = useDirectCall
+        )
         if (launched) {
             postSpeechEmotion = HaruState.HAPPY
             say(
-                if (isHindi) "${pending.displayName} को कॉल लगा रही हूँ।"
-                else "Calling ${pending.displayName}."
+                if (useDirectCall && PhoneActions.hasCallPhonePermission(app)) {
+                    if (isHindi) "${pending.displayName} को कॉल लगा रही हूँ।"
+                    else "Calling ${pending.displayName}."
+                } else {
+                    if (isHindi) "${pending.displayName} के लिए डायलर खोल रही हूँ।"
+                    else "Opening dialer for ${pending.displayName}."
+                }
             )
         } else {
             postSpeechEmotion = HaruState.SAD
             say(
-                if (isHindi) "कॉल शुरू नहीं हो सकी। कृपया कॉल अनुमति जांचें।"
-                else "I couldn't start the call. Please check phone permission."
+                if (isHindi) "डायलर या कॉल शुरू नहीं हो सका। कृपया अनुमति जांचें।"
+                else "I couldn't open the dialer or place the call. Please check permissions."
             )
         }
     }
@@ -320,10 +481,93 @@ object MaxController {
         if (_uiState.value.pendingCall == null) return
         _uiState.update { it.copy(pendingCall = null) }
         postSpeechEmotion = HaruState.IDLE
-        say(
-            if (speech.isHindiSelected()) "ठीक है, कॉल रद्द कर दी।"
-            else "Okay, call cancelled."
-        )
+        if (ready) {
+            say(
+                if (speech.isHindiSelected()) "ठीक है, कॉल रद्द कर दी।"
+                else "Okay, call cancelled."
+            )
+        }
+    }
+
+    fun updatePendingCommentDraft(newDraft: String) {
+        _uiState.update { state ->
+            val current = state.pendingComment ?: return@update state
+            state.copy(pendingComment = current.copy(draftText = newDraft))
+        }
+    }
+
+    fun confirmPostPendingComment() {
+        val pending = _uiState.value.pendingComment ?: return
+        if (pending.postedOnce) return
+        val textToPost = pending.draftText.trim()
+        if (textToPost.isEmpty()) return
+
+        val isHindi = pending.isHindi
+        val acc = MaxAccessibilityService.instance
+        if (acc == null) {
+            postSpeechEmotion = HaruState.SAD
+            if (ready) {
+                say(
+                    if (isHindi) "कमेंट पोस्ट करने के लिए पहले Accessibility में MAX चालू कीजिए। आपका ड्राफ्ट सुरक्षित है।"
+                    else "Please enable MAX in Accessibility settings first to insert the comment. Your draft is saved."
+                )
+            }
+            return
+        }
+
+        // Single-post lock BEFORE invoking accessibility so rapid taps/voice can never double-post
+        _uiState.update { it.copy(pendingComment = pending.copy(postedOnce = true)) }
+
+        when (val result = acc.postConfirmedComment(textToPost)) {
+            MaxAccessibilityService.SocialActionResult.Success -> {
+                _uiState.update { it.copy(pendingComment = null) }
+                postSpeechEmotion = HaruState.HAPPY
+                if (ready) {
+                    say(
+                        if (isHindi) "${pending.platform} पर आपका कमेंट पोस्ट कर दिया।"
+                        else "Posted your confirmed comment on ${pending.platform}."
+                    )
+                }
+            }
+            is MaxAccessibilityService.SocialActionResult.SecurityOrLoginBlocked -> {
+                _uiState.update { it.copy(pendingComment = null) }
+                postSpeechEmotion = HaruState.SAD
+                if (ready) {
+                    say(
+                        if (isHindi) "यहाँ लॉगिन या सुरक्षा जांच (${result.reason}) है। कृपया इसे खुद पूरा करें।"
+                        else "A login or security verification (${result.reason}) was detected. Please complete it yourself."
+                    )
+                }
+            }
+            MaxAccessibilityService.SocialActionResult.TargetNotFound -> {
+                // Keep draft open so user can open the comment box and confirm once
+                _uiState.update { it.copy(pendingComment = pending.copy(postedOnce = false)) }
+                postSpeechEmotion = HaruState.SAD
+                if (ready) {
+                    say(
+                        if (isHindi) "कमेंट बॉक्स नहीं मिला। पहले वीडियो के कमेंट बॉक्स को खोलकर दोबारा कन्फर्म करें।"
+                        else "I couldn't find the comment input box. Open the comments box on screen and confirm again."
+                    )
+                }
+            }
+        }
+    }
+
+    fun regeneratePendingComment() {
+        val pending = _uiState.value.pendingComment ?: return
+        draftCommentWithGemini(pending.platform, pending.topicHint, pending.isHindi)
+    }
+
+    fun cancelPendingComment() {
+        val pending = _uiState.value.pendingComment ?: return
+        _uiState.update { it.copy(pendingComment = null) }
+        postSpeechEmotion = HaruState.IDLE
+        if (ready) {
+            say(
+                if (pending.isHindi) "ठीक है, कमेंट पोस्ट नहीं किया।"
+                else "Okay, comment cancelled and not posted."
+            )
+        }
     }
 
     fun launchAppChoice(choice: UniversalAppLauncher.AppChoice) {
@@ -392,16 +636,57 @@ object MaxController {
         say(msg)
     }
 
+    fun notifyServiceRestricted(detail: String) {
+        if (!ready) return
+        val msg = if (speech.isHindiSelected()) {
+            "बैकग्राउंड लिसनिंग शुरू करने की अनुमति Android द्वारा रोकी गई: $detail"
+        } else {
+            "Android prevented background listening service start: $detail"
+        }
+        postSpeechEmotion = HaruState.SAD
+        _uiState.update { it.copy(errorMessage = msg, conversationOn = false) }
+        say(msg)
+    }
+
     private fun handle(text: String) {
         var command = text.trim()
 
-        // If awaiting yes/no confirmation for an outgoing phone call
+        // Priority 0: "Stop MAX" always halts background listening immediately, even when wake-word gated
+        if (CommandRouter.isStopVoiceCommand(command)) {
+            _uiState.update { it.copy(heard = text) }
+            val outcome = CommandRouter.handle(app, command)
+            if (outcome is CommandRouter.CommandOutcome.StopBackgroundListening) {
+                ListenService.stop(app)
+                postSpeechEmotion = HaruState.IDLE
+                say(outcome.reply)
+                return
+            }
+        }
+
+        // Priority 1: Awaiting confirmation for a drafted social comment (NEVER auto-post without explicit yes)
+        if (_uiState.value.pendingComment != null) {
+            val lower = command.lowercase()
+            when {
+                isAffirmative(lower) || lower.contains("post") || lower.contains("पोस्ट") -> {
+                    _uiState.update { it.copy(heard = text) }
+                    confirmPostPendingComment()
+                    return
+                }
+                isNegative(lower) -> {
+                    _uiState.update { it.copy(heard = text) }
+                    cancelPendingComment()
+                    return
+                }
+            }
+        }
+
+        // Priority 2: Awaiting yes/no confirmation for an outgoing phone dial/call
         if (_uiState.value.pendingCall != null) {
             val lower = command.lowercase()
             when {
                 isAffirmative(lower) -> {
                     _uiState.update { it.copy(heard = text) }
-                    confirmPendingCall()
+                    confirmPendingCall(useDirectCall = false)
                     return
                 }
                 isNegative(lower) -> {
@@ -412,7 +697,24 @@ object MaxController {
             }
         }
 
-        // If awaiting selection among multiple matching apps
+        // Priority 3: Awaiting disambiguation among duplicate/multiple matching contacts
+        val pendingContacts = _uiState.value.pendingContacts
+        if (pendingContacts.isNotEmpty()) {
+            val lower = command.lowercase()
+            if (isNegative(lower)) {
+                _uiState.update { it.copy(heard = text) }
+                cancelPendingContacts()
+                return
+            }
+            val selectedContact = resolvePendingContactChoice(lower, pendingContacts)
+            if (selectedContact != null) {
+                _uiState.update { it.copy(heard = text) }
+                selectPendingContact(selectedContact)
+                return
+            }
+        }
+
+        // Priority 4: Awaiting selection among multiple matching apps
         val appChoices = _uiState.value.pendingAppChoices
         if (appChoices.isNotEmpty()) {
             val lower = command.lowercase()
@@ -429,29 +731,41 @@ object MaxController {
             }
         }
 
+        // Priority 5: Local Wake Word Detection ("Hey MAX", "Hello MAX", "Stop MAX")
         if (gated()) {
-            val lower = command.lowercase()
-            val hit = wakeWords.firstOrNull { lower.contains(it) }
-            if (hit == null) {
-                relisten()
-                return
-            }
-            command = stripWakeWord(lower, hit)
-            if (command.isBlank()) {
-                awaitingCommand = true
-                _uiState.update { it.copy(heard = text) }
-                wave()
-                postSpeechEmotion = HaruState.LISTENING
-                say("हाँ, बोलिए?")
-                return
+            val wake = detectWakeUtterance(command)
+            when (wake.action) {
+                WakeAction.NONE -> {
+                    relisten()
+                    return
+                }
+                WakeAction.STOP_LISTENING -> {
+                    _uiState.update { it.copy(heard = text) }
+                    ListenService.stop(app)
+                    postSpeechEmotion = HaruState.IDLE
+                    say(
+                        if (speech.isHindiSelected()) "ठीक है, बैकग्राउंड लिसनिंग बंद कर रही हूँ।"
+                        else "Okay, stopping background listening."
+                    )
+                    return
+                }
+                WakeAction.WAKE_AND_LISTEN -> {
+                    awaitingCommand = true
+                    _uiState.update { it.copy(heard = text) }
+                    wave()
+                    postSpeechEmotion = HaruState.LISTENING
+                    say(if (speech.isHindiSelected()) "हाँ, बोलिए?" else "Yes, I'm listening?")
+                    return
+                }
+                WakeAction.WAKE_WITH_COMMAND -> {
+                    command = wake.commandText
+                }
             }
         }
 
         manual = false
         awaitingCommand = false
 
-        // Duplicate command prevention: strip leading/trailing wake phrase first so
-        // "Hey MAX, ..." and "..." match identically, and skip while identical AI job is active.
         val canonicalCommand = CommandRouter.stripLeadingWakePhrase(command)
         val normalized = normalizeForDedup(canonicalCommand)
         val nowMs = System.currentTimeMillis()
@@ -468,24 +782,46 @@ object MaxController {
                 heard = text,
                 errorMessage = null,
                 canRetrySpeech = false,
-                pendingAppChoices = emptyList()
+                pendingAppChoices = emptyList(),
+                pendingContacts = emptyList()
             )
         }
 
         when (val outcome = CommandRouter.handle(app, command)) {
+            is CommandRouter.CommandOutcome.StopBackgroundListening -> {
+                ListenService.stop(app)
+                postSpeechEmotion = HaruState.IDLE
+                say(outcome.reply)
+            }
             is CommandRouter.CommandOutcome.Handled -> {
                 postSpeechEmotion = outcome.emotion
                 say(outcome.reply)
             }
             is CommandRouter.CommandOutcome.NeedsCallConfirmation -> {
+                val canDirectCall = PhoneActions.hasCallPhonePermission(app)
                 _uiState.update {
                     it.copy(
-                        pendingCall = PendingCall(outcome.displayName, outcome.number),
+                        pendingCall = PendingCall(outcome.displayName, outcome.number, canDirectCall),
+                        pendingContacts = emptyList(),
                         needsNotificationAccess = false
                     )
                 }
                 postSpeechEmotion = HaruState.LISTENING
                 say(outcome.prompt)
+            }
+            is CommandRouter.CommandOutcome.NeedsContactDisambiguation -> {
+                _uiState.update {
+                    it.copy(
+                        pendingContacts = outcome.candidates,
+                        pendingCall = null,
+                        needsNotificationAccess = false
+                    )
+                }
+                postSpeechEmotion = HaruState.LISTENING
+                say(outcome.prompt)
+            }
+            is CommandRouter.CommandOutcome.NeedsSocialCommentDraft -> {
+                draftCommentWithGemini(outcome.platform, outcome.topicHint, outcome.isHindi)
             }
             is CommandRouter.CommandOutcome.NeedsAppDisambiguation -> {
                 _uiState.update {
@@ -508,6 +844,58 @@ object MaxController {
             }
             CommandRouter.CommandOutcome.NotACommand -> {
                 askGemini(canonicalCommand.ifBlank { command }, initialState = HaruState.THINKING, normalizedKey = normalized)
+            }
+        }
+    }
+
+    private fun draftCommentWithGemini(platform: String, topicHint: String, isHindi: Boolean) {
+        aiJob?.cancel()
+        _uiState.update {
+            it.copy(
+                haruState = HaruState.THINKING,
+                isLoadingAi = true,
+                errorMessage = null,
+                pendingComment = null,
+                needsAppCheckSetup = false
+            )
+        }
+        aiJob = scope.launch {
+            when (val result = brain.draftSocialComment(platform, topicHint, isHindi)) {
+                is GeminiBrain.Result.Success -> {
+                    val draft = result.reply
+                    _uiState.update {
+                        it.copy(
+                            isLoadingAi = false,
+                            pendingComment = PendingSocialComment(
+                                platform = platform,
+                                draftText = draft,
+                                topicHint = topicHint,
+                                isHindi = isHindi
+                            ),
+                            haruState = HaruState.LISTENING
+                        )
+                    }
+                    postSpeechEmotion = HaruState.LISTENING
+                    say(
+                        if (isHindi) "मैंने $platform के लिए यह कमेंट तैयार किया है: \"$draft\"। पोस्ट करने से पहले कन्फर्म कीजिए।"
+                        else "Here is the $platform comment I prepared: \"$draft\". Please review and confirm before posting."
+                    )
+                }
+                is GeminiBrain.Result.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingAi = false,
+                            haruState = HaruState.ERROR,
+                            errorMessage = result.message,
+                            canRetrySpeech = true,
+                            needsAppCheckSetup = result.kind == GeminiBrain.ErrorKind.APP_CHECK ||
+                                result.kind == GeminiBrain.ErrorKind.TIMEOUT ||
+                                result.kind == GeminiBrain.ErrorKind.SERVICE_DISABLED
+                        )
+                    }
+                    postSpeechEmotion = HaruState.ERROR
+                    say(result.message)
+                }
             }
         }
     }
@@ -575,12 +963,54 @@ object MaxController {
         }
     }
 
-    private fun stripWakeWord(lower: String, hit: String): String {
-        var s = lower.replace(hit, " ")
-        fillers.forEach { f ->
-            s = s.replace(Regex("(^|\\s)${Regex.escape(f)}(\\s|$)"), " ")
+    internal fun detectWakeUtterance(raw: String): WakeMatch {
+        if (CommandRouter.isStopVoiceCommand(raw)) {
+            return WakeMatch(WakeAction.STOP_LISTENING)
         }
-        return s.trim(' ', ',', '.', '!', '?', '।')
+        val trimmed = raw.trim()
+        val matched = WAKE_GREET_WORD_REGEX.containsMatchIn(trimmed) ||
+            STANDALONE_MAX_PREFIX_REGEX.containsMatchIn(trimmed) ||
+            STANDALONE_MAX_ANYWHERE_REGEX.containsMatchIn(trimmed)
+        if (!matched) {
+            return WakeMatch(WakeAction.NONE)
+        }
+        val stripped = CommandRouter.stripLeadingWakePhrase(trimmed)
+        val bareAfterWake = stripped.lowercase().trim(' ', ',', '.', '!', '?', '।')
+        val isGreetingOnly = bareAfterWake.isBlank() ||
+            bareAfterWake in setOf("hey", "hello", "hi", "ok", "okay", "हे", "हाय", "हेलो", "हैलो", "ओके", "सुनो", "अरे")
+        return if (isGreetingOnly) {
+            WakeMatch(WakeAction.WAKE_AND_LISTEN)
+        } else {
+            WakeMatch(WakeAction.WAKE_WITH_COMMAND, stripped)
+        }
+    }
+
+    internal fun resolvePendingContactChoice(
+        spokenLower: String,
+        candidates: List<PhoneActions.ContactCandidate>
+    ): PhoneActions.ContactCandidate? {
+        val ordinalMap = listOf(
+            0 to listOf("1", "one", "first", "पहला", "पहले", "एक", "pehla", "ek"),
+            1 to listOf("2", "two", "second", "दूसरा", "दूसरे", "दो", "dusra", "do"),
+            2 to listOf("3", "three", "third", "तीसरा", "तीसरे", "तीन", "teesra", "teen"),
+            3 to listOf("4", "four", "fourth", "चौथा", "चौथे", "चार", "chautha", "char"),
+            4 to listOf("5", "five", "fifth", "पांचवा", "पाँचवा", "पांच", "paanch")
+        )
+        for ((idx, words) in ordinalMap) {
+            if (idx < candidates.size && words.any { spokenLower == it || spokenLower.contains(" $it") || spokenLower.startsWith("$it ") }) {
+                return candidates[idx]
+            }
+        }
+        val spokenDigits = PhoneActions.normalizeNumberForDedup(spokenLower)
+        if (spokenDigits.length >= 4) {
+            candidates.firstOrNull {
+                PhoneActions.normalizeNumberForDedup(it.number).endsWith(spokenDigits)
+            }?.let { return it }
+        }
+        return candidates.firstOrNull { candidate ->
+            val candidateLower = candidate.displayName.lowercase()
+            candidateLower == spokenLower || spokenLower.contains(candidateLower)
+        }
     }
 
     private fun say(text: String) {
@@ -589,7 +1019,8 @@ object MaxController {
     }
 
     private const val DUPLICATE_WINDOW_MS = 5000L
-    private const val MAX_AUTO_RETRIES = 4
+    private const val SILENCE_RELISTEN_DELAY_MS = 450L
+    internal const val MAX_REAL_ERROR_RETRIES = 6
 
     internal fun normalizeForDedup(text: String): String =
         CommandRouter.stripLeadingWakePhrase(text)
@@ -623,9 +1054,13 @@ object MaxController {
         inFlightAiNormalized = null
     }
 
+    internal fun setStateForTesting(transform: (UiState) -> UiState) {
+        _uiState.update(transform)
+    }
+
     internal fun isAffirmative(lower: String): Boolean = listOf(
-        "yes", "yeah", "yep", "confirm", "do it", "call",
-        "हाँ", "हां", "haan", "ha", "जी", "करो", "लगाओ", "karo", "lagao"
+        "yes", "yeah", "yep", "confirm", "do it", "call", "dial", "post",
+        "हाँ", "हां", "haan", "ha", "जी", "करो", "लगाओ", "karo", "lagao", "पोस्ट"
     ).any { lower == it || lower.contains(" $it") || lower.startsWith("$it ") }
 
     internal fun isNegative(lower: String): Boolean = listOf(

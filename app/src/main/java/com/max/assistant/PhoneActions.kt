@@ -2,6 +2,7 @@ package com.max.assistant
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,13 +17,19 @@ import android.telecom.TelecomManager
 import android.view.KeyEvent
 
 /**
- * Official Android phone control APIs (respecting Android 15+ permissions and user confirmation).
+ * Official Android phone control APIs (respecting Android 8-16+ permissions and user confirmation).
  */
 object PhoneActions {
 
+    data class ContactCandidate(
+        val displayName: String,
+        val number: String
+    )
+
     sealed interface CallLookupResult {
         data class Ready(val displayName: String, val number: String) : CallLookupResult
-        data object NoPermission : CallLookupResult
+        data class MultipleMatches(val candidates: List<ContactCandidate>) : CallLookupResult
+        data object NoContactsPermission : CallLookupResult
         data object NotFound : CallLookupResult
     }
 
@@ -39,6 +46,12 @@ object PhoneActions {
 
     private fun granted(ctx: Context, p: String) =
         ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    fun hasCallPhonePermission(ctx: Context): Boolean =
+        granted(ctx, Manifest.permission.CALL_PHONE)
+
+    fun hasContactsPermission(ctx: Context): Boolean =
+        granted(ctx, Manifest.permission.READ_CONTACTS)
 
     /** Android blocks background activity starts; an enabled Accessibility service is allowed to start them. */
     private fun launch(ctx: Context, i: Intent): Boolean {
@@ -92,40 +105,123 @@ object PhoneActions {
         return launch(ctx, intent)
     }
 
+    fun openYouTubeSearch(ctx: Context, query: String): Boolean {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) {
+            return openApp(ctx, "youtube")
+        }
+        val pm = ctx.packageManager
+        val youtubeSearch = Intent(Intent.ACTION_SEARCH).apply {
+            setPackage("com.google.android.youtube")
+            putExtra(SearchManager.QUERY, cleanQuery)
+        }
+        if (UniversalAppLauncher.isIntentResolvable(pm, youtubeSearch) && launch(ctx, youtubeSearch)) {
+            return true
+        }
+        val webUri = Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(cleanQuery))
+        val youtubeWeb = Intent(Intent.ACTION_VIEW, webUri).setPackage("com.google.android.youtube")
+        if (UniversalAppLauncher.isIntentResolvable(pm, youtubeWeb) && launch(ctx, youtubeWeb)) {
+            return true
+        }
+        val browserFallback = Intent(Intent.ACTION_VIEW, webUri)
+        return UniversalAppLauncher.isIntentResolvable(pm, browserFallback) && launch(ctx, browserFallback)
+    }
+
+    fun openInstagramSection(ctx: Context, query: String? = null): Boolean {
+        val clean = query?.trim().orEmpty()
+        if (clean.isBlank()) {
+            if (openApp(ctx, "instagram")) return true
+            val webFallback = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/"))
+            return UniversalAppLauncher.isIntentResolvable(ctx.packageManager, webFallback) &&
+                launch(ctx, webFallback)
+        }
+        val pm = ctx.packageManager
+        val igReelsIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://www.instagram.com/reels/")
+        ).setPackage("com.instagram.android")
+        if ((clean.contains("reel", ignoreCase = true) || clean.contains("रील")) &&
+            UniversalAppLauncher.isIntentResolvable(pm, igReelsIntent) &&
+            launch(ctx, igReelsIntent)
+        ) {
+            return true
+        }
+        return openApp(ctx, "instagram")
+    }
+
     /**
-     * Resolves a phone number or contact name for confirmation BEFORE placing any outgoing call.
+     * Resolves a phone number or contact name for confirmation BEFORE placing or dialing any call.
+     * Supports phone numbers directly (for ACTION_DIAL without requiring CALL_PHONE or READ_CONTACTS)
+     * and discovers multiple/duplicate matching contacts cleanly.
      */
     fun prepareCall(ctx: Context, nameOrNumber: String): CallLookupResult {
-        if (!granted(ctx, Manifest.permission.CALL_PHONE)) {
-            return CallLookupResult.NoPermission
-        }
         val query = nameOrNumber.trim()
         if (query.isEmpty()) return CallLookupResult.NotFound
 
-        val digits = query.filter { it.isDigit() || it == '+' }
-        return if (digits.length >= 6) {
-            CallLookupResult.Ready(displayName = query, number = digits)
-        } else {
-            if (!granted(ctx, Manifest.permission.READ_CONTACTS)) {
-                return CallLookupResult.NoPermission
-            }
-            val found = lookupContact(ctx, query) ?: return CallLookupResult.NotFound
-            CallLookupResult.Ready(displayName = found.first, number = found.second)
+        val digits = normalizeDialDigits(query)
+        val digitCount = digits.count { it.isDigit() }
+        if (digitCount >= 6 && query.none { it.isLetter() }) {
+            return CallLookupResult.Ready(displayName = digits, number = digits)
+        }
+
+        if (!granted(ctx, Manifest.permission.READ_CONTACTS)) {
+            return CallLookupResult.NoContactsPermission
+        }
+        val matches = lookupMatchingContacts(ctx, query)
+        return when {
+            matches.isEmpty() -> CallLookupResult.NotFound
+            matches.size == 1 -> CallLookupResult.Ready(matches.first().displayName, matches.first().number)
+            else -> CallLookupResult.MultipleMatches(matches.take(5))
         }
     }
 
     /**
-     * Executes an outgoing phone call ONLY after explicit user confirmation.
+     * Opens the system phone dialer (ACTION_DIAL) with the selected number pre-filled.
+     * Never places a call silently and requires no CALL_PHONE permission.
      */
-    fun executeConfirmedCall(ctx: Context, number: String): Boolean {
-        if (!granted(ctx, Manifest.permission.CALL_PHONE)) return false
-        val safeNumber = number.filter { it.isDigit() || it == '+' || it == '#' || it == '*' }
+    fun dialNumber(ctx: Context, number: String): Boolean {
+        val safeNumber = normalizeDialDigits(number)
         if (safeNumber.isBlank()) return false
-        return launch(ctx, Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(safeNumber))))
+        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(safeNumber)))
+        if (!UniversalAppLauncher.isIntentResolvable(ctx.packageManager, dialIntent)) return false
+        return launch(ctx, dialIntent)
     }
 
-    private fun lookupContact(ctx: Context, name: String): Pair<String, String>? {
-        return try {
+    /**
+     * Executes an outgoing phone action ONLY after explicit user confirmation.
+     * Defaults to ACTION_DIAL; uses ACTION_CALL only when preferDirectCall=true and CALL_PHONE is granted.
+     */
+    fun executeConfirmedCall(
+        ctx: Context,
+        number: String,
+        preferDirectCall: Boolean = false
+    ): Boolean {
+        val safeNumber = normalizeDialDigits(number)
+        if (safeNumber.isBlank()) return false
+        if (preferDirectCall && granted(ctx, Manifest.permission.CALL_PHONE)) {
+            val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(safeNumber)))
+            if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, callIntent) &&
+                launch(ctx, callIntent)
+            ) {
+                return true
+            }
+        }
+        return dialNumber(ctx, safeNumber)
+    }
+
+    internal fun normalizeDialDigits(raw: String): String =
+        raw.filterIndexed { index, ch ->
+            ch.isDigit() || ch == '#' || ch == '*' || (ch == '+' && index == 0)
+        }
+
+    internal fun normalizeNumberForDedup(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return if (digits.length > 10) digits.takeLast(10) else digits
+    }
+
+    private fun lookupMatchingContacts(ctx: Context, name: String): List<ContactCandidate> {
+        val rawMatches = mutableListOf<ContactCandidate>()
+        try {
             ctx.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                 arrayOf(
@@ -134,18 +230,36 @@ object PhoneActions {
                 ),
                 "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
                 arrayOf("%$name%"),
-                null
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
             )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val display = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: name
-                    val number = cursor.getString(1)?.takeIf { it.isNotBlank() } ?: return null
-                    display to number
-                } else {
-                    null
+                while (cursor.moveToNext()) {
+                    val display = cursor.getString(0)?.trim()?.takeIf { it.isNotBlank() } ?: name
+                    val number = cursor.getString(1)?.trim()?.takeIf { it.isNotBlank() } ?: continue
+                    rawMatches.add(ContactCandidate(display, number))
                 }
             }
         } catch (_: Exception) {
-            null
+            return emptyList()
+        }
+
+        // Deduplicate by (lowercase display name + normalized 10-digit number)
+        val seen = LinkedHashSet<String>()
+        val deduped = mutableListOf<ContactCandidate>()
+        for (c in rawMatches) {
+            val key = "${c.displayName.lowercase()}|${normalizeNumberForDedup(c.number)}"
+            if (seen.add(key)) {
+                deduped.add(c)
+            }
+        }
+        val queryLower = name.trim().lowercase()
+        val exactMatches = deduped.filter { it.displayName.lowercase() == queryLower }
+        // If there is a single exact name match (or multiple numbers under the exact name), prefer exact over partials unless exact itself has duplicates
+        return if (exactMatches.size == 1 && deduped.none { it.displayName.lowercase().startsWith("$queryLower ") && exactMatches.isEmpty() }) {
+            exactMatches
+        } else if (exactMatches.size > 1) {
+            exactMatches
+        } else {
+            deduped
         }
     }
 

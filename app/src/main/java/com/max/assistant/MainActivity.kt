@@ -41,6 +41,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Hearing
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.AccessibilityNew
+import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.RecordVoiceOver
@@ -62,6 +64,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -126,6 +129,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         Live2DHost.view?.onResume()
+        MaxController.init(this)
     }
 
     override fun onPause() {
@@ -148,6 +152,15 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
     val state by MaxController.uiState.collectAsStateWithLifecycle()
     var showVoiceSettings by remember { mutableStateOf(false) }
 
+    fun startForegroundVoiceSafely() {
+        when (val outcome = ListenService.start(ctx)) {
+            ListenService.StartOutcome.MissingMicPermission -> MaxController.notifyMicPermissionMissing()
+            is ListenService.StartOutcome.Restricted -> MaxController.notifyServiceRestricted(outcome.detail)
+            ListenService.StartOutcome.Started,
+            ListenService.StartOutcome.AlreadyRunning -> Unit
+        }
+    }
+
     val permsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {}
@@ -166,7 +179,7 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            ctx.startForegroundService(Intent(ctx, ListenService::class.java))
+            startForegroundVoiceSafely()
         } else {
             MaxController.notifyMicPermissionMissing()
         }
@@ -213,14 +226,13 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
     }
 
     fun onAlwaysListenClick() {
-        val intent = Intent(ctx, ListenService::class.java)
         if (state.conversationOn) {
-            ctx.stopService(intent)
+            ListenService.stop(ctx)
         } else {
             val hasMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
             if (hasMic) {
-                ctx.startForegroundService(intent)
+                startForegroundVoiceSafely()
             } else {
                 micPermForAlwaysListen.launch(Manifest.permission.RECORD_AUDIO)
             }
@@ -271,21 +283,31 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                         },
                         onToggleWakeWord = { MaxController.toggleWakeWord() },
                         onOpenVoiceSettings = { showVoiceSettings = true },
-                        onConfirmCall = { MaxController.confirmPendingCall() },
+                        onOpenBatterySettings = { MaxController.openBatteryOptimizationSettings(ctx) },
+                        onConfirmDial = { MaxController.confirmPendingCall(useDirectCall = false) },
+                        onConfirmDirectCall = { MaxController.confirmPendingCall(useDirectCall = true) },
                         onCancelCall = { MaxController.cancelPendingCall() },
+                        onSelectContact = { MaxController.selectPendingContact(it) },
+                        onCancelContacts = { MaxController.cancelPendingContacts() },
+                        onUpdateCommentDraft = { MaxController.updatePendingCommentDraft(it) },
+                        onConfirmPostComment = { MaxController.confirmPostPendingComment() },
+                        onRegenerateComment = { MaxController.regeneratePendingComment() },
+                        onCancelComment = { MaxController.cancelPendingComment() },
                         onSelectAppChoice = { MaxController.launchAppChoice(it) },
                         onCancelAppChoices = { MaxController.cancelPendingAppChoices() },
                         onGrantNotificationAccess = { MaxController.openNotificationListenerSettings(ctx) },
-                        onDismissNotificationPrompt = { MaxController.dismissNotificationAccessPrompt() }
+                        onDismissNotificationPrompt = { MaxController.dismissNotificationAccessPrompt() },
+                        scrollableCards = false
                     )
                 }
             }
-        } else {
+        } else if (maxHeight < 620.dp) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 600.dp)
-                    .align(Alignment.Center),
+                    .align(Alignment.Center)
+                    .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 AvatarStage(
@@ -293,7 +315,7 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                     waving = state.waving,
                     useLive2D = useLive2D,
                     modifier = Modifier
-                        .weight(1f)
+                        .height(160.dp)
                         .fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -312,8 +334,66 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                     },
                     onToggleWakeWord = { MaxController.toggleWakeWord() },
                     onOpenVoiceSettings = { showVoiceSettings = true },
-                    onConfirmCall = { MaxController.confirmPendingCall() },
+                    onOpenBatterySettings = { MaxController.openBatteryOptimizationSettings(ctx) },
+                    onConfirmDial = { MaxController.confirmPendingCall(useDirectCall = false) },
+                    onConfirmDirectCall = { MaxController.confirmPendingCall(useDirectCall = true) },
                     onCancelCall = { MaxController.cancelPendingCall() },
+                    onSelectContact = { MaxController.selectPendingContact(it) },
+                    onCancelContacts = { MaxController.cancelPendingContacts() },
+                    onUpdateCommentDraft = { MaxController.updatePendingCommentDraft(it) },
+                    onConfirmPostComment = { MaxController.confirmPostPendingComment() },
+                    onRegenerateComment = { MaxController.regeneratePendingComment() },
+                    onCancelComment = { MaxController.cancelPendingComment() },
+                    onSelectAppChoice = { MaxController.launchAppChoice(it) },
+                    onCancelAppChoices = { MaxController.cancelPendingAppChoices() },
+                    onGrantNotificationAccess = { MaxController.openNotificationListenerSettings(ctx) },
+                    onDismissNotificationPrompt = { MaxController.dismissNotificationAccessPrompt() },
+                    scrollableCards = false
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 600.dp)
+                    .align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                AvatarStage(
+                    haruState = state.haruState,
+                    waving = state.waving,
+                    useLive2D = useLive2D,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 140.dp)
+                        .fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                TranscriptAndControls(
+                    statusText = statusText,
+                    state = state,
+                    onSpeakClick = ::onSpeakClick,
+                    onRetryClick = { MaxController.retryListening() },
+                    onToggleLanguage = { MaxController.toggleLanguage() },
+                    onAlwaysListenClick = ::onAlwaysListenClick,
+                    onAccessibilityClick = {
+                        ctx.startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    },
+                    onToggleWakeWord = { MaxController.toggleWakeWord() },
+                    onOpenVoiceSettings = { showVoiceSettings = true },
+                    onOpenBatterySettings = { MaxController.openBatteryOptimizationSettings(ctx) },
+                    onConfirmDial = { MaxController.confirmPendingCall(useDirectCall = false) },
+                    onConfirmDirectCall = { MaxController.confirmPendingCall(useDirectCall = true) },
+                    onCancelCall = { MaxController.cancelPendingCall() },
+                    onSelectContact = { MaxController.selectPendingContact(it) },
+                    onCancelContacts = { MaxController.cancelPendingContacts() },
+                    onUpdateCommentDraft = { MaxController.updatePendingCommentDraft(it) },
+                    onConfirmPostComment = { MaxController.confirmPostPendingComment() },
+                    onRegenerateComment = { MaxController.regeneratePendingComment() },
+                    onCancelComment = { MaxController.cancelPendingComment() },
                     onSelectAppChoice = { MaxController.launchAppChoice(it) },
                     onCancelAppChoices = { MaxController.cancelPendingAppChoices() },
                     onGrantNotificationAccess = { MaxController.openNotificationListenerSettings(ctx) },
@@ -376,12 +456,21 @@ private fun TranscriptAndControls(
     onAccessibilityClick: () -> Unit,
     onToggleWakeWord: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
-    onConfirmCall: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onConfirmDial: () -> Unit,
+    onConfirmDirectCall: () -> Unit,
     onCancelCall: () -> Unit,
+    onSelectContact: (PhoneActions.ContactCandidate) -> Unit,
+    onCancelContacts: () -> Unit,
+    onUpdateCommentDraft: (String) -> Unit,
+    onConfirmPostComment: () -> Unit,
+    onRegenerateComment: () -> Unit,
+    onCancelComment: () -> Unit,
     onSelectAppChoice: (UniversalAppLauncher.AppChoice) -> Unit,
     onCancelAppChoices: () -> Unit,
     onGrantNotificationAccess: () -> Unit,
-    onDismissNotificationPrompt: () -> Unit
+    onDismissNotificationPrompt: () -> Unit,
+    scrollableCards: Boolean = true
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -432,10 +521,43 @@ private fun TranscriptAndControls(
                 }
             }
 
+            if (state.conversationOn) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .testTag("bg_listening_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Hearing,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = stringResource(
+                                if (state.wakeWordOn) R.string.bg_listening_active_wake
+                                else R.string.bg_listening_active_direct
+                            ),
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 84.dp, max = 132.dp)
+                    .heightIn(min = 72.dp, max = 120.dp)
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -461,204 +583,404 @@ private fun TranscriptAndControls(
         }
     }
 
-    // Call Confirmation Card
-    state.pendingCall?.let { pending ->
-        Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
+    // Dynamic Action Cards (bounded height + scrollable only when parent is non-scrolling)
+    Column(
+        modifier = if (scrollableCards) {
+            Modifier
                 .fillMaxWidth()
-                .padding(top = 8.dp)
-                .testTag("call_confirm_card")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                .heightIn(max = 260.dp)
+                .verticalScroll(rememberScrollState())
+        } else {
+            Modifier.fillMaxWidth()
+        }
+    ) {
+        // Battery optimization guidance when background listening is active & restricted
+        if (state.conversationOn && !state.batteryOptimizationIgnored) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .testTag("battery_guidance_card")
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = pending.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.BatteryChargingFull,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
-                    Text(
-                        text = pending.number,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onCancelCall,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("cancel_call_button")
-                    ) {
-                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.btn_cancel))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.battery_opt_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = stringResource(R.string.battery_opt_desc),
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
-                    Button(
-                        onClick = onConfirmCall,
+                    OutlinedButton(
+                        onClick = onOpenBatterySettings,
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .testTag("confirm_call_button")
+                            .testTag("battery_settings_button")
                     ) {
-                        Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.btn_confirm_call))
+                        Text(stringResource(R.string.btn_battery_settings), maxLines = 1)
                     }
                 }
             }
         }
-    }
 
-    // Multiple Matching Apps Disambiguation Card
-    if (state.pendingAppChoices.isNotEmpty()) {
-        Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp)
-                .testTag("pending_app_choices_card")
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+        // Duplicate / Multiple Matching Contacts Disambiguation Card
+        if (state.pendingContacts.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .testTag("pending_contacts_card")
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = stringResource(R.string.app_disambiguation_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    IconButton(
-                        onClick = onCancelAppChoices,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("cancel_app_choices_button")
-                    ) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = stringResource(R.string.btn_cancel)
-                        )
-                    }
-                }
-                state.pendingAppChoices.forEachIndexed { index, choice ->
-                    OutlinedButton(
-                        onClick = { onSelectAppChoice(choice) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("app_choice_button_$index")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "${index + 1}. ${choice.label}",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = stringResource(R.string.contact_disambiguation_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
                         )
+                        IconButton(
+                            onClick = onCancelContacts,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("cancel_contacts_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.btn_cancel))
+                        }
+                    }
+                    state.pendingContacts.forEachIndexed { index, candidate ->
+                        OutlinedButton(
+                            onClick = { onSelectContact(candidate) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("contact_choice_button_$index")
+                        ) {
+                            Text(
+                                text = "${index + 1}. ${candidate.displayName} — ${candidate.number}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
         }
-    }
 
-    // Explicit Notification Access prompt when requested by user
-    if (state.needsNotificationAccess) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp)
-                .testTag("notification_access_card")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+        // Call Confirmation Card (ACTION_DIAL by default; ACTION_CALL optional when CALL_PHONE granted)
+        state.pendingCall?.let { pending ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .testTag("call_confirm_card")
             ) {
-                Button(
-                    onClick = onGrantNotificationAccess,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("notification_access_button")
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.btn_grant_notifications), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                IconButton(
-                    onClick = onDismissNotificationPrompt,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.btn_cancel))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = pending.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = pending.number,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        IconButton(
+                            onClick = onCancelCall,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("cancel_call_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.btn_cancel))
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onConfirmDial,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("confirm_dial_button")
+                        ) {
+                            Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.btn_confirm_dial), maxLines = 1)
+                        }
+                        if (pending.canDirectCall) {
+                            OutlinedButton(
+                                onClick = onConfirmDirectCall,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("confirm_direct_call_button")
+                            ) {
+                                Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(stringResource(R.string.btn_confirm_direct_call), maxLines = 1)
+                            }
+                        }
+                    }
                 }
             }
         }
-    }
 
-    // Error / Retry Banner
-    if (!state.errorMessage.isNullOrBlank() || state.canRetrySpeech) {
-        val ctx = LocalContext.current
-        Surface(
-            color = MaterialTheme.colorScheme.errorContainer,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp)
-                .testTag("error_banner")
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        // Social Media Gemini Comment Draft Preview & Confirmation Card (NEVER posts automatically)
+        state.pendingComment?.let { commentDraft ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .testTag("pending_comment_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.comment_draft_title_format, commentDraft.platform),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onCancelComment,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("cancel_comment_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.btn_cancel))
+                        }
+                    }
+                    OutlinedTextField(
+                        value = commentDraft.draftText,
+                        onValueChange = onUpdateCommentDraft,
+                        label = { Text(stringResource(R.string.comment_draft_label)) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("comment_draft_input"),
+                        maxLines = 3
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onRegenerateComment,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("regenerate_comment_button")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.btn_regenerate_comment), maxLines = 1)
+                        }
+                        Button(
+                            onClick = onConfirmPostComment,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("confirm_post_comment_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.btn_post_comment), maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Multiple Matching Apps Disambiguation Card
+        if (state.pendingAppChoices.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .testTag("pending_app_choices_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.app_disambiguation_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        IconButton(
+                            onClick = onCancelAppChoices,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("cancel_app_choices_button")
+                        ) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.btn_cancel)
+                            )
+                        }
+                    }
+                    state.pendingAppChoices.forEachIndexed { index, choice ->
+                        OutlinedButton(
+                            onClick = { onSelectAppChoice(choice) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("app_choice_button_$index")
+                        ) {
+                            Text(
+                                text = "${index + 1}. ${choice.label}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Explicit Notification Access prompt when requested by user
+        if (state.needsNotificationAccess) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .testTag("notification_access_card")
+            ) {
                 Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = state.errorMessage.orEmpty(),
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
+                    Button(
+                        onClick = onGrantNotificationAccess,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 8.dp)
-                    )
-                    Button(
-                        onClick = onRetryClick,
-                        modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .testTag("retry_button")
+                            .testTag("notification_access_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = stringResource(R.string.cd_retry_icon),
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.btn_retry), maxLines = 1)
+                        Icon(Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.btn_grant_notifications), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(
+                        onClick = onDismissNotificationPrompt,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.btn_cancel))
                     }
                 }
-                if (BuildConfig.DEBUG && state.needsAppCheckSetup) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = { copyAppCheckDebugTokenToClipboard(ctx) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("copy_debug_token_button")
+            }
+        }
+
+        // Error / Retry Banner
+        if (!state.errorMessage.isNullOrBlank() || state.canRetrySpeech) {
+            val ctx = LocalContext.current
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .testTag("error_banner")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                        Text(
+                            text = state.errorMessage.orEmpty(),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.btn_copy_debug_token), maxLines = 1)
+                        Button(
+                            onClick = onRetryClick,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("retry_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = stringResource(R.string.cd_retry_icon),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.btn_retry), maxLines = 1)
+                        }
+                    }
+                    if (BuildConfig.DEBUG && state.needsAppCheckSetup) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = { copyAppCheckDebugTokenToClipboard(ctx) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("copy_debug_token_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.btn_copy_debug_token), maxLines = 1)
+                        }
                     }
                 }
             }

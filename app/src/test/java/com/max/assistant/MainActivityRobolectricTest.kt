@@ -7,7 +7,9 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.max.assistant.ui.theme.MaxTheme
+import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -23,6 +25,19 @@ class MainActivityRobolectricTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
+    @After
+    fun tearDown() {
+        MaxController.setStateForTesting {
+            it.copy(
+                conversationOn = false,
+                pendingContacts = emptyList(),
+                pendingCall = null,
+                pendingComment = null,
+                pendingAppChoices = emptyList()
+            )
+        }
+    }
+
     @Test
     fun `MaxScreen displays core controls, toggles language and wake word, and opens voice settings`() {
         composeRule.setContent {
@@ -34,15 +49,15 @@ class MainActivityRobolectricTest {
 
         composeRule.onNodeWithTag("avatar_stage").assertIsDisplayed()
         composeRule.onNodeWithTag("status_badge").assertIsDisplayed()
-        composeRule.onNodeWithTag("listen_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("language_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("always_listen_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("accessibility_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("wake_word_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("voice_settings_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("listen_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("language_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("always_listen_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("accessibility_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("wake_word_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("voice_settings_button").performScrollTo().assertIsDisplayed()
 
         // Toggle language Hindi -> English -> Hindi
-        composeRule.onNodeWithTag("language_button").assertTextContains("हिंदी")
+        composeRule.onNodeWithTag("language_button").performScrollTo().assertTextContains("हिंदी")
         composeRule.onNodeWithTag("language_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("language_button").assertTextContains("English")
@@ -51,7 +66,7 @@ class MainActivityRobolectricTest {
         composeRule.onNodeWithTag("language_button").assertTextContains("हिंदी")
 
         // Open Voice Settings sheet
-        composeRule.onNodeWithTag("voice_settings_button").performClick()
+        composeRule.onNodeWithTag("voice_settings_button").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("voice_settings_sheet").assertIsDisplayed()
     }
@@ -68,5 +83,52 @@ class MainActivityRobolectricTest {
 
         val network = SpeechListener.mapSpeechError(SpeechRecognizer.ERROR_NETWORK, isHindi = false)
         assertTrue(network.isRetryable)
+    }
+
+    @Test
+    fun `MaxScreen renders background status, contact disambiguation, call dial confirmation, and comment preview cards`() {
+        MaxController.init(composeRule.activity)
+        MaxController.setStateForTesting {
+            it.copy(
+                conversationOn = true,
+                wakeWordOn = true,
+                pendingContacts = listOf(
+                    PhoneActions.ContactCandidate("Rahul Office", "9876543210"),
+                    PhoneActions.ContactCandidate("Rahul Home", "9123456789")
+                ),
+                pendingCall = MaxController.PendingCall("Ananya", "9988776655", canDirectCall = true),
+                pendingComment = MaxController.PendingSocialComment(
+                    platform = "YouTube",
+                    draftText = "Great video, very helpful explanation!",
+                    topicHint = "helpful",
+                    isHindi = false
+                )
+            )
+        }
+
+        composeRule.setContent {
+            MaxTheme {
+                MaxScreen(useLive2D = false)
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("bg_listening_badge").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("pending_contacts_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("contact_choice_button_0").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("call_confirm_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_dial_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_direct_call_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("pending_comment_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("comment_draft_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_post_comment_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("regenerate_comment_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("cancel_comment_button").performScrollTo().assertIsDisplayed()
+
+        // Selecting contact disambiguation moves it into pendingCall & clears pendingContacts
+        composeRule.onNodeWithTag("contact_choice_button_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(MaxController.uiState.value.pendingContacts.isEmpty())
+        assertTrue(MaxController.uiState.value.pendingCall?.displayName == "Rahul Home")
     }
 }

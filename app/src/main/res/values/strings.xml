@@ -22,7 +22,8 @@
     <string name="btn_wake_word_on">"हे MAX" बोलने पर ही सुनेगी: चालू</string>
     <string name="btn_wake_word_off">"हे MAX" की ज़रूरत नहीं: चालू करें</string>
     <string name="btn_voice_settings">आवाज़</string>
-    <string name="btn_confirm_call">कॉल करें</string>
+    <string name="btn_confirm_dial">डायल करें</string>
+    <string name="btn_confirm_direct_call">सीधे कॉल</string>
     <string name="btn_cancel">रद्द करें</string>
     <string name="btn_grant_notifications">Notification Access</string>
 
@@ -35,10 +36,20 @@
     <string name="cd_voice_settings_icon">आवाज़ और भाषा सेटिंग्स</string>
     <string name="cd_retry_icon">दोबारा सुनें</string>
 
-    <string name="notification_channel_name">MAX</string>
+    <string name="notification_channel_name">MAX Background Voice</string>
+    <string name="notification_channel_desc">Shows when MAX microphone background listening is active.</string>
     <string name="notification_listening_title">MAX सुन रही है</string>
+    <string name="notification_listening_wake_subtitle">"Hey MAX" या "Hello MAX" सुन रही हूँ · बंद करने के लिए "Stop MAX"</string>
+    <string name="notification_listening_direct_subtitle">सीधे कमांड सुन रही हूँ · बंद करने के लिए Stop दबाएं</string>
+    <string name="notification_action_stop">Stop Listening</string>
     <string name="mic_permission_needed_hi">पहले माइक्रोफ़ोन की अनुमति दीजिए।</string>
     <string name="mic_permission_needed_en">Please allow microphone permission first.</string>
+
+    <string name="bg_listening_active_wake">बैकग्राउंड में सक्रिय: "Hey MAX" / "Hello MAX" सुन रही है ("Stop MAX" से बंद करें)</string>
+    <string name="bg_listening_active_direct">बैकग्राउंड में सक्रिय: सीधे कमांड सुन रही है</string>
+    <string name="battery_opt_title">बैकग्राउंड बैटरी सेटिंग सुझाव</string>
+    <string name="battery_opt_desc">कुछ Android फ़ोनों में बैटरी ऑप्टिमाइज़ेशन बैकग्राउंड माइक सेवा को रोक सकता है।</string>
+    <string name="btn_battery_settings">Battery Settings</string>
 
     <string name="voice_settings_title">Voice Settings / आवाज़ सेटिंग्स</string>
     <string name="voice_speed_label">Speech Speed</string>
@@ -52,4 +63,9 @@
     <string name="msg_debug_token_copied">Debug Token कॉपी हो गया! Firebase Console → App Check → Manage debug tokens में पेस्ट करें।</string>
     <string name="msg_debug_token_unavailable">Debug Token अभी तैयार नहीं है। कृपया दोबारा कोशिश करें।</string>
     <string name="app_disambiguation_title">कौन सा ऐप खोलना है?</string>
+    <string name="contact_disambiguation_title">किस कॉन्टैक्ट को डायल करना है?</string>
+    <string name="comment_draft_title_format">%1$s कमेंट प्रीव्यू (कन्फर्म करें)</string>
+    <string name="comment_draft_label">पूरा कमेंट (पोस्ट से पहले संपादित कर सकते हैं)</string>
+    <string name="btn_post_comment">कन्फर्म और पोस्ट</string>
+    <string name="btn_regenerate_comment">बदलें</string>
 </resources>
