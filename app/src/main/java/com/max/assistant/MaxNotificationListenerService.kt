@@ -68,12 +68,14 @@ class MaxNotificationListenerService : NotificationListenerService() {
             ?.toString()?.trim().orEmpty()
         if (title.isBlank() && body.isBlank()) return null
 
-        val appLabel = try {
-            val info = pm.getApplicationInfo(sbn.packageName, 0)
-            pm.getApplicationLabel(info).toString()
-        } catch (_: Exception) {
-            sbn.packageName.substringAfterLast('.')
-        }
+        val appLabel = UniversalAppLauncher.getApplicationInfoCompat(pm, sbn.packageName, 0)
+            ?.let { info ->
+                try {
+                    pm.getApplicationLabel(info).toString()
+                } catch (_: Exception) {
+                    null
+                }
+            } ?: sbn.packageName.substringAfterLast('.')
         return NotificationSummary(
             appName = appLabel,
             title = title,

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.MediaStore
@@ -66,15 +67,18 @@ object PhoneActions {
 
     fun openCamera(ctx: Context): Boolean {
         val cameraIntent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-        return launch(ctx, cameraIntent) || openApp(ctx, "camera")
+        return (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, cameraIntent) &&
+            launch(ctx, cameraIntent)) || openApp(ctx, "camera")
     }
 
     fun openSettings(ctx: Context): Boolean =
         launch(ctx, Intent(Settings.ACTION_SETTINGS))
 
-    fun openContacts(ctx: Context): Boolean =
-        launch(ctx, Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI)) ||
-            openApp(ctx, "contacts")
+    fun openContacts(ctx: Context): Boolean {
+        val contactsIntent = Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI)
+        return (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, contactsIntent) &&
+            launch(ctx, contactsIntent)) || openApp(ctx, "contacts")
+    }
 
     fun setAlarm(ctx: Context, hour24: Int, minute: Int, message: String? = null): Boolean {
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
@@ -159,6 +163,7 @@ object PhoneActions {
     @Suppress("DEPRECATION")
     @SuppressLint("MissingPermission")
     fun endCall(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
         if (!granted(ctx, Manifest.permission.ANSWER_PHONE_CALLS)) return false
         return try {
             (ctx.getSystemService(Context.TELECOM_SERVICE) as TelecomManager).endCall()

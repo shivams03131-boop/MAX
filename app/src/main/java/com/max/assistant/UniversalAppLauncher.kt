@@ -3,9 +3,13 @@ package com.max.assistant
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.os.Build
+import android.os.Process
+import android.os.UserHandle
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
@@ -14,8 +18,9 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Universal Android 11-15 PackageManager app discovery, Hindi/English/Hinglish phonetic matching,
- * disambiguation, and crash-safe app launching without requiring QUERY_ALL_PACKAGES.
+ * Universal Android 8.0 (API 26) through Android 16+ PackageManager & LauncherApps discovery,
+ * Android 11+ package visibility compliance (without QUERY_ALL_PACKAGES),
+ * Hindi/English/Hinglish phonetic matching, disambiguation, and crash-safe app launching.
  */
 object UniversalAppLauncher {
 
@@ -27,13 +32,15 @@ object UniversalAppLauncher {
         val displayLabel: String,
         val alternateLabels: List<String> = emptyList(),
         val isEnabled: Boolean = true,
-        val hasLauncherActivity: Boolean = true
+        val hasLauncherActivity: Boolean = true,
+        val userHandle: UserHandle? = null
     )
 
     data class AppChoice(
         val label: String,
         val packageName: String,
-        val activityName: String
+        val activityName: String,
+        val userHandle: UserHandle? = null
     )
 
     sealed interface MatchDecision {
@@ -168,8 +175,8 @@ object UniversalAppLauncher {
     }
 
     /**
-     * Discovers installed launchable apps (plus INFO-only / disabled visible entries)
-     * via Android PackageManager respecting Android 11-15 <queries> visibility.
+     * Discovers installed launchable apps (plus INFO-only, disabled, and secondary-profile entries)
+     * across Android 8.0 (API 26) through Android 16+ while respecting Android 11+ <queries> rules.
      */
     fun discoverLaunchableApps(ctx: Context): List<InstalledAppInfo> {
         val pm = ctx.packageManager
@@ -219,7 +226,7 @@ object UniversalAppLauncher {
                 else -> ai.enabled
             }
             val isEnabled = appEnabled && compEnabled
-            val launchable = isLauncher || pm.getLaunchIntentForPackage(pkg) != null
+            val launchable = isLauncher || safeGetLaunchIntentForPackage(pm, pkg) != null
 
             discovered[key] = InstalledAppInfo(
                 packageName = pkg,
@@ -234,8 +241,76 @@ object UniversalAppLauncher {
         enabledResults.forEach { record(it, isLauncher = true) }
         disabledAwareResults.forEach { record(it, isLauncher = true) }
         infoResults.forEach { record(it, isLauncher = false) }
+        discoverLauncherAppsProfiles(ctx, pm, discovered)
 
         return discovered.values.toList()
+    }
+
+    private fun discoverLauncherAppsProfiles(
+        ctx: Context,
+        pm: PackageManager,
+        discovered: LinkedHashMap<String, InstalledAppInfo>
+    ) {
+        val launcherApps = try {
+            ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
+        } catch (_: Exception) {
+            null
+        } ?: return
+
+        val myUser = Process.myUserHandle()
+        val profiles = try {
+            launcherApps.profiles.orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        for (profile in profiles) {
+            val activities = try {
+                launcherApps.getActivityList(null, profile).orEmpty()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            for (info in activities) {
+                val component = info.componentName ?: continue
+                val pkg = component.packageName ?: continue
+                val act = component.className ?: continue
+                val isPrimary = profile == myUser
+                val key = if (isPrimary) "$pkg/$act" else "$pkg/$act#${profile.hashCode()}"
+                if (discovered.containsKey(key)) continue
+
+                val label = try {
+                    info.label?.toString()?.trim().orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                val appLabel = safeLoadAppLabel(pm, info.applicationInfo)
+                val displayLabel = label.ifBlank { appLabel }.ifBlank { readablePackageTail(pkg) }
+                val alternates = buildList {
+                    if (label.isNotBlank()) add(label)
+                    if (appLabel.isNotBlank() && !appLabel.equals(label, ignoreCase = true)) {
+                        add(appLabel)
+                    }
+                    val tail = readablePackageTail(pkg)
+                    if (tail.isNotBlank()) add(tail)
+                }.distinct()
+
+                val isEnabled = try {
+                    launcherApps.isPackageEnabled(pkg, profile)
+                } catch (_: Exception) {
+                    true
+                }
+
+                discovered[key] = InstalledAppInfo(
+                    packageName = pkg,
+                    activityName = act,
+                    displayLabel = displayLabel,
+                    alternateLabels = alternates,
+                    isEnabled = isEnabled,
+                    hasLauncherActivity = true,
+                    userHandle = if (isPrimary) null else profile
+                )
+            }
+        }
     }
 
     fun resolveAndLaunch(ctx: Context, spokenRaw: String): LaunchOutcome {
@@ -253,7 +328,8 @@ object UniversalAppLauncher {
                     AppChoice(
                         label = it.displayLabel,
                         packageName = it.packageName,
-                        activityName = it.activityName
+                        activityName = it.activityName,
+                        userHandle = it.userHandle
                     )
                 }
             )
@@ -271,7 +347,8 @@ object UniversalAppLauncher {
             activityName = choice.activityName,
             displayLabel = choice.label,
             isEnabled = true,
-            hasLauncherActivity = true
+            hasLauncherActivity = true,
+            userHandle = choice.userHandle
         )
         return launchInstalledApp(ctx, info)
     }
@@ -280,8 +357,18 @@ object UniversalAppLauncher {
         if (!app.isEnabled) {
             return LaunchOutcome.Disabled(app.displayLabel)
         }
+
+        // Secondary profile (e.g., Work Profile / Android 15+ Private Space) uses LauncherApps
+        if (app.userHandle != null && app.userHandle != Process.myUserHandle()) {
+            return if (startViaLauncherApps(ctx, app.packageName, app.activityName, app.userHandle)) {
+                LaunchOutcome.Launched(app.displayLabel, app.packageName)
+            } else {
+                LaunchOutcome.LaunchFailed(app.displayLabel)
+            }
+        }
+
         val pm = ctx.packageManager
-        val launchIntent = pm.getLaunchIntentForPackage(app.packageName)
+        val launchIntent = safeGetLaunchIntentForPackage(pm, app.packageName)
             ?: if (app.hasLauncherActivity && app.activityName.isNotBlank()) {
                 Intent(Intent.ACTION_MAIN)
                     .addCategory(Intent.CATEGORY_LAUNCHER)
@@ -291,6 +378,11 @@ object UniversalAppLauncher {
             }
 
         if (launchIntent == null || !isIntentResolvable(pm, launchIntent)) {
+            if (app.hasLauncherActivity && app.activityName.isNotBlank() &&
+                startViaLauncherApps(ctx, app.packageName, app.activityName, Process.myUserHandle())
+            ) {
+                return LaunchOutcome.Launched(app.displayLabel, app.packageName)
+            }
             Log.w(TAG, "No resolvable launcher activity for ${app.packageName}")
             return LaunchOutcome.NoLauncherActivity(app.displayLabel)
         }
@@ -299,6 +391,10 @@ object UniversalAppLauncher {
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
         )
         return if (startActivitySafely(ctx, launchIntent)) {
+            LaunchOutcome.Launched(app.displayLabel, app.packageName)
+        } else if (app.hasLauncherActivity && app.activityName.isNotBlank() &&
+            startViaLauncherApps(ctx, app.packageName, app.activityName, Process.myUserHandle())
+        ) {
             LaunchOutcome.Launched(app.displayLabel, app.packageName)
         } else {
             LaunchOutcome.LaunchFailed(app.displayLabel)
@@ -601,6 +697,32 @@ object UniversalAppLauncher {
                 Intent.ACTION_MAIN,
                 Intent.CATEGORY_APP_MARKET
             )
+            "browser" -> "Browser" to Intent.makeMainSelectorActivity(
+                Intent.ACTION_MAIN,
+                Intent.CATEGORY_APP_BROWSER
+            )
+            "calendar" -> "Calendar" to Intent.makeMainSelectorActivity(
+                Intent.ACTION_MAIN,
+                Intent.CATEGORY_APP_CALENDAR
+            )
+            "music" -> "Music" to Intent.makeMainSelectorActivity(
+                Intent.ACTION_MAIN,
+                Intent.CATEGORY_APP_MUSIC
+            )
+            "email", "mail" -> "Email" to Intent.makeMainSelectorActivity(
+                Intent.ACTION_MAIN,
+                Intent.CATEGORY_APP_EMAIL
+            )
+            "files", "file manager" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    "Files" to Intent.makeMainSelectorActivity(
+                        Intent.ACTION_MAIN,
+                        Intent.CATEGORY_APP_FILES
+                    )
+                } else {
+                    return null
+                }
+            }
             else -> return null
         }
 
@@ -616,13 +738,42 @@ object UniversalAppLauncher {
         }
     }
 
-    private fun isIntentResolvable(pm: PackageManager, intent: Intent): Boolean {
+    internal fun isIntentResolvable(pm: PackageManager, intent: Intent): Boolean {
         return try {
-            intent.resolveActivity(pm) != null || queryActivitiesCompat(pm, intent, 0).isNotEmpty()
+            intent.resolveActivity(pm) != null ||
+                resolveActivityCompat(pm, intent, PackageManager.MATCH_DEFAULT_ONLY) != null ||
+                queryActivitiesCompat(pm, intent, 0).isNotEmpty()
         } catch (_: Exception) {
             false
         }
     }
+
+    private fun startViaLauncherApps(
+        ctx: Context,
+        packageName: String,
+        activityName: String,
+        userHandle: UserHandle
+    ): Boolean {
+        if (activityName.isBlank()) return false
+        return try {
+            val launcherApps = ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
+                ?: return false
+            val component = ComponentName(packageName, activityName)
+            if (!launcherApps.isActivityEnabled(component, userHandle)) return false
+            launcherApps.startMainActivity(component, userHandle, null, null)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "LauncherApps startMainActivity failed for $packageName: ${e.message}")
+            false
+        }
+    }
+
+    private fun safeGetLaunchIntentForPackage(pm: PackageManager, packageName: String): Intent? =
+        try {
+            pm.getLaunchIntentForPackage(packageName)
+        } catch (_: Exception) {
+            null
+        }
 
     private fun startActivitySafely(ctx: Context, intent: Intent): Boolean {
         val acc = MaxAccessibilityService.instance
@@ -644,7 +795,7 @@ object UniversalAppLauncher {
     }
 
     @Suppress("DEPRECATION")
-    private fun queryActivitiesCompat(
+    internal fun queryActivitiesCompat(
         pm: PackageManager,
         intent: Intent,
         flags: Int
@@ -660,6 +811,40 @@ object UniversalAppLauncher {
         }
     }
 
+    @Suppress("DEPRECATION")
+    internal fun resolveActivityCompat(
+        pm: PackageManager,
+        intent: Intent,
+        flags: Int = PackageManager.MATCH_DEFAULT_ONLY
+    ): ResolveInfo? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(flags.toLong()))
+            } else {
+                pm.resolveActivity(intent, flags)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun getApplicationInfoCompat(
+        pm: PackageManager,
+        packageName: String,
+        flags: Int = 0
+    ): ApplicationInfo? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(flags.toLong()))
+            } else {
+                pm.getApplicationInfo(packageName, flags)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun safeLoadLabel(pm: PackageManager, ri: ResolveInfo): String =
         try {
             ri.loadLabel(pm)?.toString()?.trim().orEmpty()
@@ -669,7 +854,7 @@ object UniversalAppLauncher {
 
     private fun safeLoadAppLabel(
         pm: PackageManager,
-        appInfo: android.content.pm.ApplicationInfo?
+        appInfo: ApplicationInfo?
     ): String {
         if (appInfo == null) return ""
         return try {
