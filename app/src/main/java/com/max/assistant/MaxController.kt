@@ -472,7 +472,9 @@ object MaxController {
                             haruState = HaruState.ERROR,
                             errorMessage = result.message,
                             canRetrySpeech = true,
-                            needsAppCheckSetup = result.kind == GeminiBrain.ErrorKind.APP_CHECK
+                            needsAppCheckSetup = result.kind == GeminiBrain.ErrorKind.APP_CHECK ||
+                                result.kind == GeminiBrain.ErrorKind.TIMEOUT ||
+                                result.kind == GeminiBrain.ErrorKind.SERVICE_DISABLED
                         )
                     }
                     postSpeechEmotion = HaruState.ERROR

@@ -79,6 +79,11 @@ class AppCheckInitTest {
         assertFalse(isAppCheckConfigured())
         assertTrue(ensureAppCheckConfigured(context))
         assertTrue(isAppCheckConfigured())
+
+        val generated = getLocalDebugTokenForSetup(context)
+        assertNotNull(generated)
+        assertTrue(generated!!.isNotBlank())
+        assertEquals(generated, getLocalDebugTokenForSetup(context))
     }
 
     @Test

@@ -585,31 +585,7 @@ private fun TranscriptAndControls(
                 if (BuildConfig.DEBUG && state.needsAppCheckSetup) {
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedButton(
-                        onClick = {
-                            val token = getLocalDebugTokenForSetup(ctx)
-                            if (!token.isNullOrBlank()) {
-                                val cm = ctx.getSystemService(ClipboardManager::class.java)
-                                val clip = ClipData.newPlainText("Firebase App Check Debug Token", token).apply {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        description.extras = PersistableBundle().apply {
-                                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-                                        }
-                                    }
-                                }
-                                cm?.setPrimaryClip(clip)
-                                Toast.makeText(
-                                    ctx,
-                                    ctx.getString(R.string.msg_debug_token_copied),
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            } else {
-                                Toast.makeText(
-                                    ctx,
-                                    ctx.getString(R.string.msg_debug_token_unavailable),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        },
+                        onClick = { copyAppCheckDebugTokenToClipboard(ctx) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -867,6 +843,25 @@ private fun VoiceSettingsSheet(
                 }
             }
 
+            if (BuildConfig.DEBUG) {
+                val sheetCtx = LocalContext.current
+                OutlinedButton(
+                    onClick = { copyAppCheckDebugTokenToClipboard(sheetCtx) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_copy_debug_token_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.btn_copy_debug_token), maxLines = 1)
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
@@ -880,5 +875,31 @@ private fun VoiceSettingsSheet(
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+}
+
+private fun copyAppCheckDebugTokenToClipboard(ctx: android.content.Context) {
+    val token = getLocalDebugTokenForSetup(ctx)
+    if (!token.isNullOrBlank()) {
+        val cm = ctx.getSystemService(ClipboardManager::class.java)
+        val clip = ClipData.newPlainText("Firebase App Check Debug Token", token).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+        }
+        cm?.setPrimaryClip(clip)
+        Toast.makeText(
+            ctx,
+            ctx.getString(R.string.msg_debug_token_copied),
+            Toast.LENGTH_LONG
+        ).show()
+    } else {
+        Toast.makeText(
+            ctx,
+            ctx.getString(R.string.msg_debug_token_unavailable),
+            Toast.LENGTH_SHORT
+        ).show()
     }
 }

@@ -16,6 +16,7 @@ import com.google.firebase.ai.type.InvalidLocationException
 import com.google.firebase.ai.type.PermissionMissingException
 import com.google.firebase.ai.type.PromptBlockedException
 import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestOptions
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.ServerException
@@ -38,8 +39,11 @@ import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.coroutineContext
 
 /**
  * Google Gemini AI conversation engine powered by Firebase AI Logic (no client-side API key).
@@ -82,7 +86,8 @@ class GeminiBrain(
             },
             systemInstruction = content {
                 text(SYSTEM_PROMPT)
-            }
+            },
+            requestOptions = RequestOptions(SDK_REQUEST_TIMEOUT_MS)
         )
 
     private val primaryModel by lazy { buildModel(modelName) }
@@ -151,11 +156,18 @@ class GeminiBrain(
             appendTurn(trimmed, reply)
             Result.Success(reply, inferEmotion(reply))
         } catch (e: TimeoutCancellationException) {
+            coroutineContext.ensureActive()
             val detail = extractDiagnosticDetail(e)
-            Log.e(TAG, "Gemini ($modelName) timed out: $detail")
-            Result.Error(
-                ErrorKind.TIMEOUT,
-                formatErrorMessage(ErrorKind.TIMEOUT, isHindi, detail)
+            Log.e(TAG, "Gemini ($modelName) timed out after streaming + unary fallback: $detail")
+            return@withContext retryWithFallback(
+                snapshotHistory = snapshotHistory,
+                prompt = trimmed,
+                onPartial = onPartial,
+                isHindi = isHindi,
+                startMs = startMs,
+                primaryKind = ErrorKind.TIMEOUT,
+                primaryDetail = detail,
+                preferUnary = true
             )
         } catch (e: CancellationException) {
             throw e
@@ -170,31 +182,74 @@ class GeminiBrain(
                 )
             }
 
-            // Retry once with fallback Flash-Lite model only if primary model is unavailable/not found
-            if (primaryKind == ErrorKind.MODEL_UNAVAILABLE && modelName != FALLBACK_MODEL_ID) {
-                try {
-                    Log.i(TAG, "Retrying with fallback Gemini model: $FALLBACK_MODEL_ID")
-                    val fallbackReply = executeChatRequest(fallbackModel, snapshotHistory, trimmed, onPartial)
-                    if (fallbackReply.isNotBlank()) {
-                        val elapsedMs = System.currentTimeMillis() - startMs
-                        Log.i(TAG, "Gemini response received | model=$FALLBACK_MODEL_ID | chars=${fallbackReply.length} | elapsedMs=$elapsedMs")
-                        appendTurn(trimmed, fallbackReply)
-                        return@withContext Result.Success(fallbackReply, inferEmotion(fallbackReply))
-                    }
-                } catch (fallbackEx: CancellationException) {
-                    throw fallbackEx
-                } catch (fallbackEx: Exception) {
-                    val fallbackKind = classifyError(fallbackEx)
-                    val fallbackDetail = extractDiagnosticDetail(fallbackEx)
-                    Log.e(TAG, "Fallback model ($FALLBACK_MODEL_ID) also failed [$fallbackKind]: $fallbackDetail")
-                    return@withContext Result.Error(
-                        fallbackKind,
-                        formatErrorMessage(fallbackKind, isHindi, fallbackDetail)
-                    )
+            if (primaryKind == ErrorKind.MODEL_UNAVAILABLE ||
+                primaryKind == ErrorKind.NETWORK ||
+                primaryKind == ErrorKind.TIMEOUT
+            ) {
+                if (primaryKind == ErrorKind.NETWORK) {
+                    delay(RETRY_BACKOFF_MS)
                 }
+                return@withContext retryWithFallback(
+                    snapshotHistory = snapshotHistory,
+                    prompt = trimmed,
+                    onPartial = onPartial,
+                    isHindi = isHindi,
+                    startMs = startMs,
+                    primaryKind = primaryKind,
+                    primaryDetail = detail,
+                    preferUnary = primaryKind == ErrorKind.TIMEOUT
+                )
             }
 
             Result.Error(primaryKind, formatErrorMessage(primaryKind, isHindi, detail))
+        }
+    }
+
+    private suspend fun retryWithFallback(
+        snapshotHistory: List<Turn>,
+        prompt: String,
+        onPartial: (String) -> Unit,
+        isHindi: Boolean,
+        startMs: Long,
+        primaryKind: ErrorKind,
+        primaryDetail: String,
+        preferUnary: Boolean
+    ): Result {
+        coroutineContext.ensureActive()
+        if (context != null && !isNetworkAvailable(context)) {
+            return Result.Error(ErrorKind.NETWORK, formatErrorMessage(ErrorKind.NETWORK, isHindi))
+        }
+        val targetModel = if (modelName != FALLBACK_MODEL_ID) fallbackModel else primaryModel
+        val targetModelId = if (modelName != FALLBACK_MODEL_ID) FALLBACK_MODEL_ID else modelName
+        return try {
+            Log.i(TAG, "Retrying Gemini request | model=$targetModelId | preferUnary=$preferUnary | reason=$primaryKind")
+            val fallbackReply = executeChatRequest(
+                generativeModel = targetModel,
+                snapshotHistory = snapshotHistory,
+                prompt = prompt,
+                onPartial = onPartial,
+                preferUnary = preferUnary
+            )
+            if (fallbackReply.isNotBlank()) {
+                val elapsedMs = System.currentTimeMillis() - startMs
+                Log.i(TAG, "Gemini retry response received | model=$targetModelId | chars=${fallbackReply.length} | elapsedMs=$elapsedMs")
+                appendTurn(prompt, fallbackReply)
+                Result.Success(fallbackReply, inferEmotion(fallbackReply))
+            } else {
+                Result.Error(primaryKind, formatErrorMessage(primaryKind, isHindi, primaryDetail))
+            }
+        } catch (retryEx: TimeoutCancellationException) {
+            coroutineContext.ensureActive()
+            val detail = extractDiagnosticDetail(retryEx)
+            Log.e(TAG, "Gemini retry ($targetModelId) timed out: $detail")
+            Result.Error(ErrorKind.TIMEOUT, formatErrorMessage(ErrorKind.TIMEOUT, isHindi, detail))
+        } catch (retryEx: CancellationException) {
+            throw retryEx
+        } catch (retryEx: Exception) {
+            val retryKind = classifyError(retryEx)
+            val retryDetail = extractDiagnosticDetail(retryEx)
+            Log.e(TAG, "Gemini retry ($targetModelId) also failed [$retryKind]: $retryDetail")
+            Result.Error(retryKind, formatErrorMessage(retryKind, isHindi, retryDetail))
         }
     }
 
@@ -202,32 +257,46 @@ class GeminiBrain(
         generativeModel: GenerativeModel,
         snapshotHistory: List<Turn>,
         prompt: String,
-        onPartial: (String) -> Unit
+        onPartial: (String) -> Unit,
+        preferUnary: Boolean = false
     ): String {
-        val chat = generativeModel.startChat(
-            history = snapshotHistory.map { turn ->
-                content(turn.role) { text(turn.text) }
-            }
-        )
-        val accumulated = StringBuilder()
-        withTimeout(REQUEST_TIMEOUT_MS) {
-            chat.sendMessageStream(prompt).collect { chunk ->
-                val chunkText = chunk.text.orEmpty()
-                if (chunkText.isNotEmpty()) {
-                    accumulated.append(chunkText)
-                    onPartial(sanitizeForSpeech(accumulated.toString()))
-                }
-            }
-        }
-        val streamed = sanitizeForSpeech(accumulated.toString())
-        if (streamed.isNotBlank()) {
-            return streamed
+        val mappedHistory = snapshotHistory.map { turn ->
+            content(turn.role) { text(turn.text) }
         }
 
-        // Fallback to non-streaming single call if stream ended with no text chunks
-        Log.w(TAG, "Streaming completed with empty text; trying non-streaming sendMessage.")
-        val response = withTimeout(REQUEST_TIMEOUT_MS) {
-            chat.sendMessage(prompt)
+        if (!preferUnary) {
+            val accumulated = StringBuilder()
+            var streamTimedOut = false
+            try {
+                val streamChat = generativeModel.startChat(history = mappedHistory)
+                withTimeout(STREAM_TIMEOUT_MS) {
+                    streamChat.sendMessageStream(prompt).collect { chunk ->
+                        val chunkText = chunk.text.orEmpty()
+                        if (chunkText.isNotEmpty()) {
+                            accumulated.append(chunkText)
+                            onPartial(sanitizeForSpeech(accumulated.toString()))
+                        }
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                coroutineContext.ensureActive()
+                streamTimedOut = true
+                Log.w(TAG, "Streaming timed out after ${STREAM_TIMEOUT_MS}ms; falling back to non-streaming sendMessage.")
+            }
+
+            val streamed = sanitizeForSpeech(accumulated.toString())
+            if (streamed.isNotBlank()) {
+                return streamed
+            }
+            if (!streamTimedOut) {
+                Log.w(TAG, "Streaming completed with empty text; trying non-streaming sendMessage.")
+            }
+        }
+
+        // Fresh chat session for unary POST fallback (avoids SSE stalls and duplicate history entries)
+        val unaryChat = generativeModel.startChat(history = mappedHistory)
+        val response = withTimeout(UNARY_TIMEOUT_MS) {
+            unaryChat.sendMessage(prompt)
         }
         return sanitizeForSpeech(response.text.orEmpty())
     }
@@ -257,7 +326,10 @@ class GeminiBrain(
         const val DEFAULT_MODEL_ID = "gemini-3.8-flash"
         const val FALLBACK_MODEL_ID = "gemini-3.5-flash-lite"
         private const val MAX_HISTORY_TURNS = 10
-        private const val REQUEST_TIMEOUT_MS = 45_000L
+        private const val STREAM_TIMEOUT_MS = 20_000L
+        private const val UNARY_TIMEOUT_MS = 25_000L
+        private const val SDK_REQUEST_TIMEOUT_MS = 28_000L
+        private const val RETRY_BACKOFF_MS = 600L
 
         internal fun createBackend(): GenerativeBackend = GenerativeBackend.googleAI()
 
@@ -512,9 +584,9 @@ class GeminiBrain(
                     "Network connection is unavailable. Please check your internet and try again."
                 }
                 ErrorKind.TIMEOUT -> if (isHindi) {
-                    "Gemini से जवाब आने में बहुत समय लग गया। कृपया दोबारा कोशिश करें।"
+                    "Gemini से जवाब आने में बहुत समय लग गया। कृपया नेटवर्क जांचकर दोबारा कोशिश करें$suffix।"
                 } else {
-                    "Gemini request timed out. Please try again."
+                    "Gemini request timed out. Please check your connection and try again$suffix."
                 }
                 ErrorKind.UNKNOWN -> if (isHindi) {
                     if (cleanDetail != null) {
