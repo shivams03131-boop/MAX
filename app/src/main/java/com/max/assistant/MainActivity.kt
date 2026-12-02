@@ -273,6 +273,8 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                         onOpenVoiceSettings = { showVoiceSettings = true },
                         onConfirmCall = { MaxController.confirmPendingCall() },
                         onCancelCall = { MaxController.cancelPendingCall() },
+                        onSelectAppChoice = { MaxController.launchAppChoice(it) },
+                        onCancelAppChoices = { MaxController.cancelPendingAppChoices() },
                         onGrantNotificationAccess = { MaxController.openNotificationListenerSettings(ctx) },
                         onDismissNotificationPrompt = { MaxController.dismissNotificationAccessPrompt() }
                     )
@@ -312,6 +314,8 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                     onOpenVoiceSettings = { showVoiceSettings = true },
                     onConfirmCall = { MaxController.confirmPendingCall() },
                     onCancelCall = { MaxController.cancelPendingCall() },
+                    onSelectAppChoice = { MaxController.launchAppChoice(it) },
+                    onCancelAppChoices = { MaxController.cancelPendingAppChoices() },
                     onGrantNotificationAccess = { MaxController.openNotificationListenerSettings(ctx) },
                     onDismissNotificationPrompt = { MaxController.dismissNotificationAccessPrompt() }
                 )
@@ -374,6 +378,8 @@ private fun TranscriptAndControls(
     onOpenVoiceSettings: () -> Unit,
     onConfirmCall: () -> Unit,
     onCancelCall: () -> Unit,
+    onSelectAppChoice: (UniversalAppLauncher.AppChoice) -> Unit,
+    onCancelAppChoices: () -> Unit,
     onGrantNotificationAccess: () -> Unit,
     onDismissNotificationPrompt: () -> Unit
 ) {
@@ -501,6 +507,61 @@ private fun TranscriptAndControls(
                         Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(stringResource(R.string.btn_confirm_call))
+                    }
+                }
+            }
+        }
+    }
+
+    // Multiple Matching Apps Disambiguation Card
+    if (state.pendingAppChoices.isNotEmpty()) {
+        Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp)
+                .testTag("pending_app_choices_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.app_disambiguation_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    IconButton(
+                        onClick = onCancelAppChoices,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("cancel_app_choices_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.btn_cancel)
+                        )
+                    }
+                }
+                state.pendingAppChoices.forEachIndexed { index, choice ->
+                    OutlinedButton(
+                        onClick = { onSelectAppChoice(choice) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("app_choice_button_$index")
+                    ) {
+                        Text(
+                            text = "${index + 1}. ${choice.label}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

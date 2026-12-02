@@ -24,6 +24,11 @@ object CommandRouter {
             val prompt: String
         ) : CommandOutcome
 
+        data class NeedsAppDisambiguation(
+            val choices: List<UniversalAppLauncher.AppChoice>,
+            val prompt: String
+        ) : CommandOutcome
+
         data class NeedsNotificationAccess(val prompt: String) : CommandOutcome
         data class Greeting(val cleanText: String) : CommandOutcome
         data object NotACommand : CommandOutcome
@@ -176,7 +181,7 @@ object CommandRouter {
             }
         }
 
-        val callName = extractCallTarget(t)
+        val callName = if (extractAppToOpen(t) == null) extractCallTarget(t) else null
         if (!callName.isNullOrBlank()) {
             return when (val lookup = PhoneActions.prepareCall(ctx, callName)) {
                 is PhoneActions.CallLookupResult.Ready ->
@@ -276,16 +281,65 @@ object CommandRouter {
             return CommandOutcome.Handled(msg("ठीक है।", "Okay."), HaruState.IDLE)
         }
 
-        // --- Open Installed App (Hindi / Hinglish / English) ---
+        // --- Open Installed App (Universal Android 11-15 PackageManager discovery) ---
         val appName = extractAppToOpen(t)
         if (!appName.isNullOrBlank()) {
-            return if (PhoneActions.openApp(ctx, appName)) {
-                CommandOutcome.Handled(msg("$appName खोल रही हूँ।", "Opening $appName."), HaruState.HAPPY)
-            } else {
-                CommandOutcome.Handled(
-                    msg("मुझे $appName ऐप नहीं मिला।", "I couldn't find the $appName app."),
-                    HaruState.SAD
-                )
+            when (val launchOutcome = PhoneActions.openAppDetailed(ctx, appName)) {
+                is UniversalAppLauncher.LaunchOutcome.Launched -> {
+                    return CommandOutcome.Handled(
+                        msg("${launchOutcome.appLabel} खोल रही हूँ।", "Opening ${launchOutcome.appLabel}."),
+                        HaruState.HAPPY
+                    )
+                }
+                is UniversalAppLauncher.LaunchOutcome.Ambiguous -> {
+                    val names = launchOutcome.choices.joinToString(", ") { it.label }
+                    return CommandOutcome.NeedsAppDisambiguation(
+                        choices = launchOutcome.choices,
+                        prompt = msg(
+                            "आपके फोन में एक से ज़्यादा मिलते-जुलते ऐप हैं: $names। आप इनमें से कौन सा खोलना चाहते हैं?",
+                            "I found multiple matching apps: $names. Which one would you like to open?"
+                        )
+                    )
+                }
+                is UniversalAppLauncher.LaunchOutcome.Disabled -> {
+                    return CommandOutcome.Handled(
+                        msg(
+                            "यह ऐप (${launchOutcome.appLabel}) आपके फोन में बंद (disabled) है।",
+                            "${launchOutcome.appLabel} is disabled on your phone."
+                        ),
+                        HaruState.SAD
+                    )
+                }
+                is UniversalAppLauncher.LaunchOutcome.NoLauncherActivity -> {
+                    return CommandOutcome.Handled(
+                        msg(
+                            "${launchOutcome.appLabel} ऐप को सीधे खोलने के लिए कोई launcher स्क्रीन नहीं मिली।",
+                            "${launchOutcome.appLabel} doesn't have a launchable screen."
+                        ),
+                        HaruState.SAD
+                    )
+                }
+                is UniversalAppLauncher.LaunchOutcome.LaunchFailed -> {
+                    return CommandOutcome.Handled(
+                        msg(
+                            "${launchOutcome.appLabel} ऐप खोलने में दिक्कत आई।",
+                            "I couldn't open ${launchOutcome.appLabel}."
+                        ),
+                        HaruState.SAD
+                    )
+                }
+                is UniversalAppLauncher.LaunchOutcome.NotInstalled -> {
+                    if (UniversalAppLauncher.isLikelyNonAppSentence(appName)) {
+                        return CommandOutcome.NotACommand
+                    }
+                    return CommandOutcome.Handled(
+                        msg(
+                            "यह ऐप आपके फोन में इंस्टॉल नहीं है।",
+                            "$appName is not installed on your phone."
+                        ),
+                        HaruState.SAD
+                    )
+                }
             }
         }
 

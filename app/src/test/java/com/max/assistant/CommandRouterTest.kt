@@ -70,16 +70,28 @@ class CommandRouterTest {
     @Test
     fun `Hey MAX YouTube kholo launches YouTube locally without calling Gemini`() {
         val shadowPm = shadowOf(ctx.packageManager)
-        val launchIntent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-            setPackage("com.google.android.youtube")
-        }
-        shadowPm.addResolveInfoForIntent(launchIntent, android.content.pm.ResolveInfo().apply {
+        val youtubeResolve = android.content.pm.ResolveInfo().apply {
+            nonLocalizedLabel = "YouTube"
             activityInfo = android.content.pm.ActivityInfo().apply {
                 packageName = "com.google.android.youtube"
                 name = "com.google.android.youtube.HomeActivity"
+                nonLocalizedLabel = "YouTube"
+                enabled = true
+                applicationInfo = android.content.pm.ApplicationInfo().apply {
+                    packageName = "com.google.android.youtube"
+                    name = "YouTube"
+                    enabled = true
+                }
             }
-        })
+        }
+        shadowPm.addResolveInfoForIntent(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
+            youtubeResolve
+        )
+        shadowPm.addResolveInfoForIntent(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage("com.google.android.youtube"),
+            youtubeResolve
+        )
         shadowPm.setApplicationIcon("com.google.android.youtube", android.graphics.drawable.ColorDrawable())
 
         val variations = listOf(

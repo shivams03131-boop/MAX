@@ -37,6 +37,7 @@ object MaxController {
         val wakeWordOn: Boolean = true,
         val langLabel: String = "हिंदी",
         val pendingCall: PendingCall? = null,
+        val pendingAppChoices: List<UniversalAppLauncher.AppChoice> = emptyList(),
         val needsNotificationAccess: Boolean = false,
         val needsAppCheckSetup: Boolean = false,
         val voiceSettings: MaxVoice.VoiceSettings = MaxVoice.VoiceSettings(),
@@ -325,6 +326,48 @@ object MaxController {
         )
     }
 
+    fun launchAppChoice(choice: UniversalAppLauncher.AppChoice) {
+        _uiState.update { it.copy(pendingAppChoices = emptyList()) }
+        val isHindi = speech.isHindiSelected()
+        when (val outcome = UniversalAppLauncher.launchChoice(app, choice)) {
+            is UniversalAppLauncher.LaunchOutcome.Launched -> {
+                postSpeechEmotion = HaruState.HAPPY
+                say(if (isHindi) "${outcome.appLabel} खोल रही हूँ।" else "Opening ${outcome.appLabel}.")
+            }
+            is UniversalAppLauncher.LaunchOutcome.Disabled -> {
+                postSpeechEmotion = HaruState.SAD
+                say(
+                    if (isHindi) "यह ऐप (${outcome.appLabel}) आपके फोन में बंद (disabled) है।"
+                    else "${outcome.appLabel} is disabled on your phone."
+                )
+            }
+            is UniversalAppLauncher.LaunchOutcome.NoLauncherActivity -> {
+                postSpeechEmotion = HaruState.SAD
+                say(
+                    if (isHindi) "${outcome.appLabel} ऐप को सीधे खोलने के लिए कोई launcher स्क्रीन नहीं मिली।"
+                    else "${outcome.appLabel} doesn't have a launchable screen."
+                )
+            }
+            else -> {
+                postSpeechEmotion = HaruState.SAD
+                say(
+                    if (isHindi) "${choice.label} ऐप खोलने में दिक्कत आई।"
+                    else "Couldn't open ${choice.label}."
+                )
+            }
+        }
+    }
+
+    fun cancelPendingAppChoices() {
+        if (_uiState.value.pendingAppChoices.isEmpty()) return
+        _uiState.update { it.copy(pendingAppChoices = emptyList()) }
+        postSpeechEmotion = HaruState.IDLE
+        say(
+            if (speech.isHindiSelected()) "ठीक है, रद्द कर दिया।"
+            else "Okay, cancelled."
+        )
+    }
+
     fun openNotificationListenerSettings(ctx: Context) {
         _uiState.update { it.copy(needsNotificationAccess = false) }
         ctx.startActivity(
@@ -369,6 +412,23 @@ object MaxController {
             }
         }
 
+        // If awaiting selection among multiple matching apps
+        val appChoices = _uiState.value.pendingAppChoices
+        if (appChoices.isNotEmpty()) {
+            val lower = command.lowercase()
+            if (isNegative(lower)) {
+                _uiState.update { it.copy(heard = text) }
+                cancelPendingAppChoices()
+                return
+            }
+            val selected = resolvePendingAppChoice(lower, appChoices)
+            if (selected != null) {
+                _uiState.update { it.copy(heard = text) }
+                launchAppChoice(selected)
+                return
+            }
+        }
+
         if (gated()) {
             val lower = command.lowercase()
             val hit = wakeWords.firstOrNull { lower.contains(it) }
@@ -407,7 +467,8 @@ object MaxController {
             it.copy(
                 heard = text,
                 errorMessage = null,
-                canRetrySpeech = false
+                canRetrySpeech = false,
+                pendingAppChoices = emptyList()
             )
         }
 
@@ -420,6 +481,16 @@ object MaxController {
                 _uiState.update {
                     it.copy(
                         pendingCall = PendingCall(outcome.displayName, outcome.number),
+                        needsNotificationAccess = false
+                    )
+                }
+                postSpeechEmotion = HaruState.LISTENING
+                say(outcome.prompt)
+            }
+            is CommandRouter.CommandOutcome.NeedsAppDisambiguation -> {
+                _uiState.update {
+                    it.copy(
+                        pendingAppChoices = outcome.choices,
                         needsNotificationAccess = false
                     )
                 }
@@ -561,4 +632,33 @@ object MaxController {
         "no", "nope", "cancel", "stop", "don't",
         "नहीं", "ना", "nahi", "na", "mat", "रद्द", "बंद"
     ).any { lower == it || lower.contains(" $it") || lower.startsWith("$it ") }
+
+    internal fun resolvePendingAppChoice(
+        spokenLower: String,
+        choices: List<UniversalAppLauncher.AppChoice>
+    ): UniversalAppLauncher.AppChoice? {
+        val ordinalMap = listOf(
+            0 to listOf("1", "one", "first", "पहला", "पहले", "एक", "pehla", "ek"),
+            1 to listOf("2", "two", "second", "दूसरा", "दूसरे", "दो", "dusra", "do"),
+            2 to listOf("3", "three", "third", "तीसरा", "तीसरे", "तीन", "teesra", "teen"),
+            3 to listOf("4", "four", "fourth", "चौथा", "चौथे", "चार", "chautha", "char")
+        )
+        for ((idx, words) in ordinalMap) {
+            if (idx < choices.size && words.any { spokenLower == it || spokenLower.contains(" $it") || spokenLower.startsWith("$it ") }) {
+                return choices[idx]
+            }
+        }
+        val syntheticInfos = choices.map {
+            UniversalAppLauncher.InstalledAppInfo(
+                packageName = it.packageName,
+                activityName = it.activityName,
+                displayLabel = it.label
+            )
+        }
+        return when (val matched = UniversalAppLauncher.matchApps(spokenLower, syntheticInfos)) {
+            is UniversalAppLauncher.MatchDecision.ExactOrBest ->
+                choices.firstOrNull { it.packageName == matched.app.packageName }
+            else -> null
+        }
+    }
 }
