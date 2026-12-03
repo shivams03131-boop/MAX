@@ -68,4 +68,23 @@
     <string name="comment_draft_label">पूरा कमेंट (पोस्ट से पहले संपादित कर सकते हैं)</string>
     <string name="btn_post_comment">कन्फर्म और पोस्ट</string>
     <string name="btn_regenerate_comment">बदलें</string>
+
+    <string name="btn_device_controls">फ़ोन कंट्रोल</string>
+    <string name="cd_device_controls_icon">फ़ोन और सिस्टम कंट्रोल</string>
+    <string name="device_controls_title">Device Control · फ़ोन कंट्रोल</string>
+    <string name="device_controls_subtitle">सीधे Android सिस्टम और हार्डवेयर कंट्रोल</string>
+    <string name="cd_back_icon">वापस जाएँ</string>
+    <string name="cd_refresh_icon">स्थिति ताज़ा करें</string>
+    <string name="btn_confirm">कन्फर्म करें</string>
+    <string name="device_perm_card_title">डिवाइस कंट्रोल अनुमति आवश्यक</string>
+    <string name="btn_grant_permission">अनुमति दें</string>
+    <string name="section_quick_toggles">त्वरित कंट्रोल (Quick Controls)</string>
+    <string name="section_volume_brightness">वॉल्यूम और ब्राइटनेस</string>
+    <string name="section_permissions_guide">अनुमति स्थिति और Android नियम</string>
+    <string name="section_apps_and_settings">ऐप्स और सिस्टम सेटिंग्स</string>
+    <string name="restricted_controls_note">Android 10+ में Wi-Fi, Hotspot, Airplane Mode, Location और Android 13+ में Bluetooth बंद करने के लिए सिस्टम सेटिंग्स पैनल खुलता है।</string>
+    <string name="installed_apps_title_format">इंस्टॉल किए गए ऐप्स (%1$d)</string>
+    <string name="installed_apps_search_hint">ऐप का नाम खोजें (Search installed apps)…</string>
+    <string name="installed_apps_empty">कोई मिलता-जुलता ऐप नहीं मिला।</string>
+    <string name="btn_all_installed_apps">सभी इंस्टॉल ऐप्स देखें</string>
 </resources>

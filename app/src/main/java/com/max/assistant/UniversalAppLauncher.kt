@@ -157,7 +157,13 @@ object UniversalAppLauncher {
         "रेडिट" to "reddit",
         "उबर" to "uber",
         "ओला" to "ola",
-        "ज़ूम" to "zoom"
+        "ज़ूम" to "zoom",
+        "स्पॉटिफाई" to "spotify",
+        "स्पोटिफाई" to "spotify",
+        "स्पॉटीफाई" to "spotify",
+        "फेस बुक" to "facebook",
+        "इंस्टा ग्राम" to "instagram",
+        "कैलक्युलेटर" to "calculator"
     )
 
     private val NON_APP_QUERY_STOPWORDS = setOf(
@@ -313,6 +319,40 @@ object UniversalAppLauncher {
         }
     }
 
+    /**
+     * Returns deduplicated launchable apps installed on the device, sorted alphabetically by label.
+     */
+    fun listLaunchableAppsSorted(
+        ctx: Context,
+        includeDisabled: Boolean = true
+    ): List<InstalledAppInfo> {
+        val raw = discoverLaunchableApps(ctx)
+        val byPackage = LinkedHashMap<String, InstalledAppInfo>()
+        for (app in raw) {
+            if (!includeDisabled && !app.isEnabled) continue
+            val existing = byPackage[app.packageName]
+            if (existing == null || (!existing.hasLauncherActivity && app.hasLauncherActivity)) {
+                byPackage[app.packageName] = app
+            }
+        }
+        return byPackage.values.sortedBy { it.displayLabel.lowercase() }
+    }
+
+    /**
+     * Searches actual installed launchable apps matching [query] across Hindi, English, and Hinglish.
+     */
+    fun searchInstalledApps(ctx: Context, query: String): List<InstalledAppInfo> {
+        val installed = listLaunchableAppsSorted(ctx, includeDisabled = true)
+        val cleaned = cleanSpokenAppName(query)
+        if (cleaned.isBlank()) return installed
+        val variants = buildQueryVariants(cleaned)
+        return installed
+            .map { app -> app to scoreCandidate(variants, app) }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+            .map { it.first }
+    }
+
     fun resolveAndLaunch(ctx: Context, spokenRaw: String): LaunchOutcome {
         val cleaned = cleanSpokenAppName(spokenRaw)
         if (cleaned.isBlank()) return LaunchOutcome.NotInstalled(spokenRaw.trim())
@@ -388,7 +428,9 @@ object UniversalAppLauncher {
         }
 
         launchIntent.addFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
         )
         return if (startActivitySafely(ctx, launchIntent)) {
             LaunchOutcome.Launched(app.displayLabel, app.packageName)
@@ -459,7 +501,15 @@ object UniversalAppLauncher {
         val lower = cleaned.lowercase()
         val alias = HINDI_ENGLISH_ALIASES[lower]
         val transliterated = if (hasDevanagari(lower)) devanagariToLatin(lower) else null
-        val vendorStripped = listOfNotNull(lower, alias, transliterated)
+        val diphthongVariants = if (transliterated != null && transliterated.contains(Regex("a+i"))) {
+            listOf(
+                transliterated.replace(Regex("a+i"), "i"),
+                transliterated.replace(Regex("a+i([bcdfghjklmnpqrstvwxz]+)$"), "i$1e")
+            )
+        } else {
+            emptyList()
+        }
+        val vendorStripped = (listOfNotNull(lower, alias, transliterated) + diphthongVariants)
             .mapNotNull { candidate ->
                 when {
                     candidate.startsWith("google ") && candidate.length > 7 ->
@@ -469,7 +519,7 @@ object UniversalAppLauncher {
                     else -> null
                 }
             }
-        return (listOfNotNull(lower, alias, transliterated) + vendorStripped)
+        return (listOfNotNull(lower, alias, transliterated) + diphthongVariants + vendorStripped)
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
@@ -532,9 +582,45 @@ object UniversalAppLauncher {
     internal fun cleanSpokenAppName(raw: String): String =
         raw.trim()
             .trimEnd('.', '?', '!', '।', ',')
+            .replace(
+                Regex(
+                    "^(?:मेरे\\s+(?:फोन|फ़ोन|मोबाइल|डिवाइस)\\s+में|मेरे\\s+फोन\\s+पे|(?:फोन|फ़ोन|मोबाइल)\\s+में|mere\\s+(?:phone|mobile)\\s+(?:mein|me|mai)|(?:in|on)\\s+(?:my\\s+)?(?:phone|mobile|device))\\s+",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
+            .replace(
+                Regex(
+                    "\\s+(?:in\\s+(?:my\\s+)?(?:phone|mobile)|on\\s+(?:my\\s+)?phone|(?:फोन|फ़ोन)\\s+में)$",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
             .replace(Regex("\\s+(?:app|ऐप|एप|application)$", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s+"), " ")
             .trim()
+
+    @Volatile
+    private var lastLaunchedPackage: String = ""
+
+    @Volatile
+    private var lastLaunchedAtMs: Long = 0L
+
+    fun shouldBlockDuplicateLaunch(packageName: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (packageName.isBlank()) return false
+        return packageName == lastLaunchedPackage && (nowMs - lastLaunchedAtMs) in 0L until DUPLICATE_LAUNCH_WINDOW_MS
+    }
+
+    fun recordAppLaunch(packageName: String, nowMs: Long = System.currentTimeMillis()) {
+        if (packageName.isBlank()) return
+        lastLaunchedPackage = packageName
+        lastLaunchedAtMs = nowMs
+    }
+
+    internal fun resetLaunchGuardForTesting() {
+        lastLaunchedPackage = ""
+        lastLaunchedAtMs = 0L
+    }
 
     internal fun hasDevanagari(text: String): Boolean = text.any { it in '\u0900'..'\u097F' }
 
@@ -559,11 +645,11 @@ object UniversalAppLauncher {
         )
         val independentVowels = mapOf(
             'अ' to "a", 'आ' to "aa", 'इ' to "i", 'ई' to "i", 'उ' to "u", 'ऊ' to "u",
-            'ए' to "e", 'ऐ' to "ai", 'ओ' to "o", 'औ' to "au", 'ऑ' to "o", 'ऍ' to "e", 'ऋ' to "ri"
+            'ए' to "e", 'ऐ' to "ae", 'ओ' to "o", 'औ' to "au", 'ऑ' to "o", 'ऍ' to "e", 'ऋ' to "ri"
         )
         val matras = mapOf(
             'ा' to "aa", 'ि' to "i", 'ी' to "i", 'ु' to "u", 'ू' to "u",
-            'े' to "e", 'ै' to "ai", 'ो' to "o", 'ौ' to "au", 'ॉ' to "o", 'ॅ' to "e", 'ृ' to "ri"
+            'े' to "e", 'ै' to "ae", 'ो' to "o", 'ौ' to "au", 'ॉ' to "o", 'ॅ' to "e", 'ृ' to "ri"
         )
         val sb = StringBuilder()
         var i = 0
@@ -624,10 +710,15 @@ object UniversalAppLauncher {
             .replace('w', 'v')
             .replace('z', 'j')
             .replace('y', 'i')
+        val silentETrimmed = if (base.length >= 4) {
+            base.replace(Regex("([bcdfghjklmnpqrstvwxz])e$"), "$1")
+        } else {
+            base
+        }
         // Collapse repeated adjacent characters
         val collapsed = StringBuilder()
         var prev = '\u0000'
-        for (c in base) {
+        for (c in silentETrimmed) {
             if (c != prev) {
                 collapsed.append(c)
                 prev = c
@@ -882,4 +973,5 @@ object UniversalAppLauncher {
     private const val FUZZY_THRESHOLD = 0.78
     private const val AMBIGUITY_MARGIN = 65
     private const val MAX_DISAMBIGUATION_CHOICES = 4
+    private const val DUPLICATE_LAUNCH_WINDOW_MS = 1200L
 }

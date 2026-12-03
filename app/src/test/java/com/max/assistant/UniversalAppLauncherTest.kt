@@ -228,4 +228,70 @@ class UniversalAppLauncherTest {
         val geminiQuery = CommandRouter.handle(ctx, "Start explaining quantum physics")
         assertEquals(CommandRouter.CommandOutcome.NotACommand, geminiQuery)
     }
+
+    @Test
+    fun `CommandRouter handles phone-context phrasing, Facebook, Spotify, and arbitrary user-installed apps locally`() {
+        registerLauncherApp("com.google.android.calculator", "Calc", "Calculator")
+        registerLauncherApp("com.facebook.katana", "LoginActivity", "Facebook")
+        registerLauncherApp("com.spotify.music", "MainActivity", "Spotify")
+        registerLauncherApp("com.zerodha.kite3", "MainActivity", "Kite Zerodha")
+
+        val commands = listOf(
+            "Hey MAX, मेरे फोन में Calculator खोलो.",
+            "Hey MAX, Facebook खोल दो.",
+            "Hey MAX, Spotify चालू करो.",
+            "Hey MAX, स्पॉटिफाई चलाओ",
+            "Hey MAX, काईट खोलो",
+            "Launch Kite Zerodha"
+        )
+
+        for (cmd in commands) {
+            val outcome = CommandRouter.handle(ctx, cmd)
+            assertTrue("Command '$cmd' should resolve locally, got $outcome", outcome is CommandRouter.CommandOutcome.Handled)
+            assertEquals("Command '$cmd' should succeed", HaruState.HAPPY, (outcome as CommandRouter.CommandOutcome.Handled).emotion)
+        }
+    }
+
+    @Test
+    fun `CommandRouter lists and searches installed apps locally without Gemini`() {
+        registerLauncherApp("com.google.android.youtube", "HomeActivity", "YouTube")
+        registerLauncherApp("com.google.android.apps.photos", "PhotosActivity", "Google Photos")
+        registerLauncherApp("com.whatsapp", "Main", "WhatsApp")
+
+        val listQueries = listOf(
+            "Hey MAX, installed apps की list दिखाओ.",
+            "MAX, मेरे फोन में कौन-कौन से ऐप हैं?",
+            "MAX, इंस्टॉल किए गए ऐप दिखाओ."
+        )
+
+        for (q in listQueries) {
+            val outcome = CommandRouter.handle(ctx, q)
+            assertTrue("Query '$q' should return ShowInstalledApps, got $outcome", outcome is CommandRouter.CommandOutcome.ShowInstalledApps)
+            val listOutcome = outcome as CommandRouter.CommandOutcome.ShowInstalledApps
+            assertTrue("Expected discovered apps >= 3", listOutcome.apps.size >= 3)
+            assertEquals("", listOutcome.initialQuery)
+            assertTrue("Reply should speak discovered labels", listOutcome.reply.contains("YouTube"))
+        }
+
+        val searchOutcome = CommandRouter.handle(ctx, "Search apps for Photo")
+        assertTrue(searchOutcome is CommandRouter.CommandOutcome.ShowInstalledApps)
+        val filtered = searchOutcome as CommandRouter.CommandOutcome.ShowInstalledApps
+        assertEquals("photo", filtered.initialQuery.lowercase())
+        assertTrue(filtered.apps.any { it.packageName == "com.google.android.apps.photos" })
+    }
+
+    @Test
+    fun `UniversalAppLauncher duplicate launch cooldown prevents rapid double launches`() {
+        UniversalAppLauncher.resetLaunchGuardForTesting()
+        assertFalse(UniversalAppLauncher.shouldBlockDuplicateLaunch("com.spotify.music", nowMs = 1000L))
+        UniversalAppLauncher.recordAppLaunch("com.spotify.music", nowMs = 1000L)
+
+        // Repeated call within cooldown window is blocked
+        assertTrue(UniversalAppLauncher.shouldBlockDuplicateLaunch("com.spotify.music", nowMs = 1500L))
+        // Different package is allowed
+        assertFalse(UniversalAppLauncher.shouldBlockDuplicateLaunch("com.whatsapp", nowMs = 1500L))
+        // Same package after cooldown window is allowed again
+        assertFalse(UniversalAppLauncher.shouldBlockDuplicateLaunch("com.spotify.music", nowMs = 2500L))
+        UniversalAppLauncher.resetLaunchGuardForTesting()
+    }
 }

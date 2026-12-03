@@ -40,6 +40,23 @@ object CommandRouter {
             val isHindi: Boolean
         ) : CommandOutcome
 
+        data class NeedsDeviceConfirmation(
+            val actionType: DeviceCommandParser.ConfirmedActionType,
+            val title: String,
+            val prompt: String
+        ) : CommandOutcome
+
+        data class NeedsDevicePermission(
+            val permission: DeviceControlManager.PermissionKind,
+            val prompt: String
+        ) : CommandOutcome
+
+        data class OpenDeviceControlScreen(val reply: String) : CommandOutcome
+        data class ShowInstalledApps(
+            val apps: List<UniversalAppLauncher.InstalledAppInfo>,
+            val initialQuery: String = "",
+            val reply: String
+        ) : CommandOutcome
         data class StopBackgroundListening(val reply: String) : CommandOutcome
         data class NeedsNotificationAccess(val prompt: String) : CommandOutcome
         data class Greeting(val cleanText: String) : CommandOutcome
@@ -142,6 +159,53 @@ object CommandRouter {
             val reply = msg("आज $formatted है।", "Today is $formatted.")
             return CommandOutcome.Handled(reply, HaruState.HAPPY)
         }
+
+        // --- Installed Apps List & Search (zero Gemini dependency) ---
+        if (isInstalledAppsListRequest(t)) {
+            val installedApps = UniversalAppLauncher.listLaunchableAppsSorted(ctx, includeDisabled = false)
+            val preview = installedApps.take(8).joinToString(", ") { it.displayLabel }
+            val reply = if (installedApps.isEmpty()) {
+                msg(
+                    "अभी कोई लॉन्च करने योग्य ऐप नहीं मिला।",
+                    "No launchable apps were found right now."
+                )
+            } else {
+                msg(
+                    "आपके फोन में ${installedApps.size} लॉन्च करने योग्य ऐप मिले हैं, जैसे $preview। सूची से किसी भी ऐप को चुनकर खोल सकते हैं।",
+                    "I found ${installedApps.size} launchable apps on your phone, including $preview. Pick or speak any app name to open it."
+                )
+            }
+            return CommandOutcome.ShowInstalledApps(
+                apps = installedApps,
+                initialQuery = "",
+                reply = reply
+            )
+        }
+
+        val searchQuery = extractInstalledAppSearchQuery(t)
+        if (!searchQuery.isNullOrBlank()) {
+            val matches = UniversalAppLauncher.searchInstalledApps(ctx, searchQuery)
+            val reply = if (matches.isEmpty()) {
+                msg(
+                    "\"$searchQuery\" से मिलता कोई इंस्टॉल ऐप नहीं मिला।",
+                    "No installed apps matched \"$searchQuery\"."
+                )
+            } else {
+                val preview = matches.take(5).joinToString(", ") { it.displayLabel }
+                msg(
+                    "\"$searchQuery\" से मिलते ${matches.size} ऐप मिले: $preview।",
+                    "Found ${matches.size} matching apps for \"$searchQuery\": $preview."
+                )
+            }
+            return CommandOutcome.ShowInstalledApps(
+                apps = UniversalAppLauncher.listLaunchableAppsSorted(ctx, includeDisabled = false),
+                initialQuery = searchQuery,
+                reply = reply
+            )
+        }
+
+        // --- Local Device & System Controls (zero Gemini dependency) ---
+        DeviceCommandParser.tryHandle(ctx, t, hi)?.let { return it }
 
         // --- Notifications (explicit NotificationListenerService permission required) ---
         if (has(
@@ -551,6 +615,33 @@ object CommandRouter {
         return bulkMarkers.any { lower.contains(it) }
     }
 
+    internal fun isInstalledAppsListRequest(lower: String): Boolean {
+        val exactOrContains = listOf(
+            "installed apps", "installed app list", "installed apps list",
+            "show installed apps", "list installed apps", "list of installed apps",
+            "what apps are installed", "which apps are installed", "show my apps",
+            "list my apps", "all installed apps", "list apps",
+            "कौन-कौन से ऐप", "कौन कौन से ऐप", "कौन से ऐप इंस्टॉल", "कौन से एप इंस्टॉल",
+            "इंस्टॉल किए गए ऐप", "इंस्टॉल किए हुए ऐप", "इंस्टॉल्ड ऐप", "इंस्टॉल्ड ऐप्स",
+            "ऐप्स की लिस्ट", "ऐप की लिस्ट", "ऐप्स की सूची", "ऐप की सूची", "ऐप दिखाओ", "ऐप्स दिखाओ",
+            "app ki list", "apps ki list", "installed app dikhao", "installed apps dikhao",
+            "kaun kaun se app", "kaun se app install", "phone me kaun se app", "phone mein kaun se app"
+        )
+        return exactOrContains.any { lower.contains(it) }
+    }
+
+    internal fun extractInstalledAppSearchQuery(lower: String): String? {
+        val patterns = listOf(
+            Regex("^(?:search|find)\\s+(?:installed\\s+)?apps?\\s+(?:for|named)?\\s*(.+)$"),
+            Regex("^(?:ऐप|ऐप्स)\\s+(?:खोजो|ढूंढो|सर्च करो)\\s+(.+)$")
+        )
+        for (p in patterns) {
+            val q = p.find(lower)?.groupValues?.getOrNull(1)?.trim()
+            if (!q.isNullOrBlank()) return q
+        }
+        return null
+    }
+
     internal fun extractAppToOpen(lower: String): String? {
         val cleanedInput = lower.trim().trimEnd('.', '?', '!', '।')
             .replace(Regex("^(?:please|pls|plz|कृपया|ज़रा|जरा)\\s+"), "")
@@ -561,11 +652,11 @@ object CommandRouter {
             Regex("^(?:open|launch|start|खोलो|खोलिए|खोल दो|चलाओ)\\s+(.+)$")
         )
         for (p in patterns) {
-            val match = p.find(cleanedInput)?.groupValues?.getOrNull(1)?.trim()
-                ?.removeSuffix(" ऐप")
-                ?.removeSuffix(" app")
-                ?.trim()
-            if (!match.isNullOrBlank()) return match
+            val rawMatch = p.find(cleanedInput)?.groupValues?.getOrNull(1)?.trim()
+            if (!rawMatch.isNullOrBlank()) {
+                val stripped = UniversalAppLauncher.cleanSpokenAppName(rawMatch)
+                if (stripped.isNotBlank()) return stripped
+            }
         }
         return null
     }
@@ -596,7 +687,7 @@ object CommandRouter {
     private fun isHinglish(lower: String): Boolean {
         val padded = " $lower "
         return listOf(
-            " kholo ", " karo ", " batao ", " mujhe ", " lagao ",
+            " kholo ", " karo ", " batao ", " mujhe ", " lagao ", " chalu ", " band ",
             " sunao ", " padho ", " badhao ", " kam ", " roko ", " chalao ", " ko ", " par ", " likho "
         ).any { padded.contains(it) }
     }

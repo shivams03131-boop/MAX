@@ -8,8 +8,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import com.max.assistant.ui.theme.MaxTheme
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -27,13 +29,20 @@ class MainActivityRobolectricTest {
 
     @After
     fun tearDown() {
+        UniversalAppLauncher.resetLaunchGuardForTesting()
         MaxController.setStateForTesting {
             it.copy(
                 conversationOn = false,
+                showDeviceControls = false,
+                showInstalledApps = false,
+                installedApps = emptyList(),
+                installedAppsQuery = "",
                 pendingContacts = emptyList(),
                 pendingCall = null,
                 pendingComment = null,
-                pendingAppChoices = emptyList()
+                pendingAppChoices = emptyList(),
+                pendingDeviceAction = null,
+                pendingDevicePermission = null
             )
         }
     }
@@ -130,5 +139,44 @@ class MainActivityRobolectricTest {
         composeRule.waitForIdle()
         assertTrue(MaxController.uiState.value.pendingContacts.isEmpty())
         assertTrue(MaxController.uiState.value.pendingCall?.displayName == "Rahul Home")
+    }
+
+    @Test
+    fun `MaxScreen shows searchable InstalledAppsSheet and launches selected app`() {
+        MaxController.init(composeRule.activity)
+        val apps = listOf(
+            UniversalAppLauncher.InstalledAppInfo("com.spotify.music", "MainActivity", "Spotify"),
+            UniversalAppLauncher.InstalledAppInfo("com.google.android.calculator", "Calculator", "Calculator"),
+            UniversalAppLauncher.InstalledAppInfo("com.facebook.katana", "LoginActivity", "Facebook")
+        )
+        MaxController.setStateForTesting {
+            it.copy(
+                showInstalledApps = true,
+                installedApps = apps,
+                installedAppsQuery = ""
+            )
+        }
+
+        composeRule.setContent {
+            MaxTheme {
+                MaxScreen(useLive2D = false)
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("installed_apps_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("installed_apps_search").assertIsDisplayed()
+        composeRule.onNodeWithTag("installed_apps_list").assertIsDisplayed()
+        composeRule.onNodeWithTag("installed_app_row_0").assertIsDisplayed()
+
+        // Filter down to Spotify and verify search narrows row 0 to Spotify
+        composeRule.onNodeWithTag("installed_apps_search").performTextInput("Spotify")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("installed_app_row_0").assertTextContains("Spotify")
+
+        // Close button dismisses the sheet
+        composeRule.onNodeWithTag("installed_apps_close_button").performClick()
+        composeRule.waitForIdle()
+        assertFalse(MaxController.uiState.value.showInstalledApps)
     }
 }

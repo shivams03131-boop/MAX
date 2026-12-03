@@ -48,6 +48,8 @@ import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -185,6 +187,22 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
         }
     }
 
+    val bluetoothConnectLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        MaxController.refreshDeviceStates(ctx)
+    }
+
+    fun requestBluetoothConnectPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            bluetoothConnectLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            MaxController.toggleBluetoothFromUi()
+        }
+    }
+
     LaunchedEffect(Unit) {
         val perms = buildList {
             add(Manifest.permission.RECORD_AUDIO)
@@ -239,13 +257,14 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
         }
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaxBackground)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(16.dp)
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaxBackground)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(16.dp)
+        ) {
         val isWide = maxWidth >= 600.dp
         if (isWide) {
             Row(
@@ -297,6 +316,18 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                         onCancelAppChoices = { MaxController.cancelPendingAppChoices() },
                         onGrantNotificationAccess = { MaxController.openNotificationListenerSettings(ctx) },
                         onDismissNotificationPrompt = { MaxController.dismissNotificationAccessPrompt() },
+                        onOpenDeviceControls = { MaxController.openDeviceControlScreen() },
+                        onConfirmDeviceAction = { MaxController.confirmPendingDeviceAction() },
+                        onCancelDeviceAction = { MaxController.cancelPendingDeviceAction() },
+                        onGrantDevicePermission = { perm ->
+                            if (perm == DeviceControlManager.PermissionKind.BLUETOOTH_CONNECT) {
+                                requestBluetoothConnectPermission()
+                                MaxController.dismissPendingDevicePermission()
+                            } else {
+                                MaxController.openPermissionSettings(perm)
+                            }
+                        },
+                        onDismissDevicePermission = { MaxController.dismissPendingDevicePermission() },
                         scrollableCards = false
                     )
                 }
@@ -348,6 +379,18 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                     onCancelAppChoices = { MaxController.cancelPendingAppChoices() },
                     onGrantNotificationAccess = { MaxController.openNotificationListenerSettings(ctx) },
                     onDismissNotificationPrompt = { MaxController.dismissNotificationAccessPrompt() },
+                    onOpenDeviceControls = { MaxController.openDeviceControlScreen() },
+                    onConfirmDeviceAction = { MaxController.confirmPendingDeviceAction() },
+                    onCancelDeviceAction = { MaxController.cancelPendingDeviceAction() },
+                    onGrantDevicePermission = { perm ->
+                        if (perm == DeviceControlManager.PermissionKind.BLUETOOTH_CONNECT) {
+                            requestBluetoothConnectPermission()
+                            MaxController.dismissPendingDevicePermission()
+                        } else {
+                            MaxController.openPermissionSettings(perm)
+                        }
+                    },
+                    onDismissDevicePermission = { MaxController.dismissPendingDevicePermission() },
                     scrollableCards = false
                 )
             }
@@ -397,10 +440,62 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                     onSelectAppChoice = { MaxController.launchAppChoice(it) },
                     onCancelAppChoices = { MaxController.cancelPendingAppChoices() },
                     onGrantNotificationAccess = { MaxController.openNotificationListenerSettings(ctx) },
-                    onDismissNotificationPrompt = { MaxController.dismissNotificationAccessPrompt() }
+                    onDismissNotificationPrompt = { MaxController.dismissNotificationAccessPrompt() },
+                    onOpenDeviceControls = { MaxController.openDeviceControlScreen() },
+                    onConfirmDeviceAction = { MaxController.confirmPendingDeviceAction() },
+                    onCancelDeviceAction = { MaxController.cancelPendingDeviceAction() },
+                    onGrantDevicePermission = { perm ->
+                        if (perm == DeviceControlManager.PermissionKind.BLUETOOTH_CONNECT) {
+                            requestBluetoothConnectPermission()
+                            MaxController.dismissPendingDevicePermission()
+                        } else {
+                            MaxController.openPermissionSettings(perm)
+                        }
+                    },
+                    onDismissDevicePermission = { MaxController.dismissPendingDevicePermission() }
                 )
             }
         }
+    }
+
+        if (state.showDeviceControls) {
+            DeviceControlScreen(
+                status = state.deviceStatus,
+                onBack = { MaxController.closeDeviceControlScreen() },
+                onRefresh = { MaxController.refreshDeviceStates(ctx) },
+                onToggleTorch = { MaxController.toggleTorchFromUi() },
+                onToggleWifi = { MaxController.toggleWifiFromUi() },
+                onToggleBluetooth = { MaxController.toggleBluetoothFromUi() },
+                onOpenHotspot = { MaxController.openHotspotFromUi() },
+                onToggleDnd = { MaxController.toggleDndFromUi() },
+                onMediaVolumeChange = { MaxController.setMediaVolumePercentFromUi(it) },
+                onRingVolumeChange = { MaxController.setRingVolumePercentFromUi(it) },
+                onToggleMute = { MaxController.toggleMediaMuteFromUi() },
+                onBrightnessChange = { MaxController.setBrightnessPercentFromUi(it) },
+                onRequestWriteSettings = {
+                    MaxController.openPermissionSettings(DeviceControlManager.PermissionKind.WRITE_SETTINGS)
+                },
+                onRequestDndAccess = {
+                    MaxController.openPermissionSettings(DeviceControlManager.PermissionKind.NOTIFICATION_POLICY)
+                },
+                onRequestBluetoothPermission = { requestBluetoothConnectPermission() },
+                onRequestNotificationListener = {
+                    MaxController.openPermissionSettings(DeviceControlManager.PermissionKind.NOTIFICATION_LISTENER)
+                },
+                onOpenSettings = { MaxController.openSettingsTargetFromUi(it) },
+                onLaunchBuiltInApp = { MaxController.launchBuiltInAppFromUi(it) },
+                onOpenInstalledApps = { MaxController.openInstalledAppsSheet() }
+            )
+        }
+    }
+
+    if (state.showInstalledApps) {
+        InstalledAppsSheet(
+            apps = state.installedApps,
+            initialQuery = state.installedAppsQuery,
+            onSelectApp = { MaxController.launchInstalledAppFromSheet(it) },
+            onDismiss = { MaxController.closeInstalledAppsSheet() }
+        )
     }
 
     if (showVoiceSettings) {
@@ -470,6 +565,11 @@ private fun TranscriptAndControls(
     onCancelAppChoices: () -> Unit,
     onGrantNotificationAccess: () -> Unit,
     onDismissNotificationPrompt: () -> Unit,
+    onOpenDeviceControls: () -> Unit,
+    onConfirmDeviceAction: () -> Unit,
+    onCancelDeviceAction: () -> Unit,
+    onGrantDevicePermission: (DeviceControlManager.PermissionKind) -> Unit,
+    onDismissDevicePermission: () -> Unit,
     scrollableCards: Boolean = true
 ) {
     Surface(
@@ -889,6 +989,114 @@ private fun TranscriptAndControls(
             }
         }
 
+        // High-impact Device Action Confirmation Card (DND / legacy Wi-Fi or BT disable)
+        state.pendingDeviceAction?.let { pendingDevice ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .testTag("pending_device_action_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = pendingDevice.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = pendingDevice.prompt,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onCancelDeviceAction,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("cancel_device_action_button")
+                        ) {
+                            Text(stringResource(R.string.btn_cancel), maxLines = 1)
+                        }
+                        Button(
+                            onClick = onConfirmDeviceAction,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("confirm_device_action_button")
+                        ) {
+                            Text(stringResource(R.string.btn_confirm), maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Device Permission Prompt Card (WRITE_SETTINGS, DND Policy Access, BLUETOOTH_CONNECT)
+        state.pendingDevicePermission?.let { permKind ->
+            val permDesc = when (permKind) {
+                DeviceControlManager.PermissionKind.WRITE_SETTINGS ->
+                    "ब्राइटनेस बदलने के लिए 'Modify system settings' अनुमति आवश्यक है।"
+                DeviceControlManager.PermissionKind.NOTIFICATION_POLICY ->
+                    "Do Not Disturb या साइलेंट मोड के लिए Notification Policy Access आवश्यक है।"
+                DeviceControlManager.PermissionKind.BLUETOOTH_CONNECT ->
+                    "Android 12+ में Bluetooth कंट्रोल के लिए Nearby Devices अनुमति आवश्यक है।"
+                DeviceControlManager.PermissionKind.NOTIFICATION_LISTENER ->
+                    "नोटिफिकेशन पढ़ने के लिए Notification Access आवश्यक है।"
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .testTag("device_permission_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.device_perm_card_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(text = permDesc, style = MaterialTheme.typography.bodySmall)
+                        }
+                        IconButton(
+                            onClick = onDismissDevicePermission,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.btn_cancel))
+                        }
+                    }
+                    Button(
+                        onClick = { onGrantDevicePermission(permKind) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("grant_device_permission_button")
+                    ) {
+                        Text(stringResource(R.string.btn_grant_permission), maxLines = 1)
+                    }
+                }
+            }
+        }
+
         // Explicit Notification Access prompt when requested by user
         if (state.needsNotificationAccess) {
             Surface(
@@ -1091,29 +1299,56 @@ private fun TranscriptAndControls(
         }
     }
 
-    OutlinedButton(
-        onClick = onToggleWakeWord,
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 8.dp)
-            .heightIn(min = 48.dp)
-            .testTag("wake_word_button")
+            .padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(
-            imageVector = Icons.Outlined.RecordVoiceOver,
-            contentDescription = stringResource(R.string.cd_wake_word_icon),
-            tint = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = stringResource(
-                if (state.wakeWordOn) R.string.btn_wake_word_on
-                else R.string.btn_wake_word_off
-            ),
-            color = MaterialTheme.colorScheme.onBackground,
-            textAlign = TextAlign.Center
-        )
+        OutlinedButton(
+            onClick = onToggleWakeWord,
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("wake_word_button")
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.RecordVoiceOver,
+                contentDescription = stringResource(R.string.cd_wake_word_icon),
+                tint = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = stringResource(
+                    if (state.wakeWordOn) R.string.btn_wake_word_on
+                    else R.string.btn_wake_word_off
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        OutlinedButton(
+            onClick = onOpenDeviceControls,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("device_controls_button")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Tune,
+                contentDescription = stringResource(R.string.cd_device_controls_icon),
+                tint = MaxStatusPink,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = stringResource(R.string.btn_device_controls),
+                color = MaxStatusPink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

@@ -9,6 +9,7 @@ import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ServiceDisabledException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.UnknownException
 import com.google.firebase.ai.type.UnsupportedUserLocationException
 import java.net.SocketTimeoutException
@@ -37,13 +38,15 @@ class GeminiBrainTest {
         .newInstance(message, cause)
 
     @Test
-    fun `backend uses Gemini Developer API Google AI and supported Flash models`() {
+    fun `backend uses Gemini Developer API Google AI and supported stable models with safe thinking levels`() {
         assertEquals(GenerativeBackend.googleAI(), GeminiBrain.createBackend())
         assertNotEquals(GenerativeBackend.vertexAI(), GeminiBrain.createBackend())
-        assertEquals("gemini-3.5-flash-lite", GeminiBrain.DEFAULT_MODEL_ID)
-        assertEquals("gemini-3.8-flash", GeminiBrain.FALLBACK_MODEL_ID)
-        assertTrue(GeminiBrain.DEFAULT_MODEL_ID.contains("flash"))
-        assertTrue(GeminiBrain.FALLBACK_MODEL_ID.contains("flash"))
+        assertEquals("gemini-4-hydrogen", GeminiBrain.DEFAULT_MODEL_ID)
+        assertEquals("gemini-3.5-flash-lite", GeminiBrain.FALLBACK_MODEL_ID)
+        assertEquals("gemini-3.8-flash", GeminiBrain.TERTIARY_MODEL_ID)
+        assertEquals(ThinkingLevel.LOW, GeminiBrain.recommendedThinkingLevel(GeminiBrain.DEFAULT_MODEL_ID))
+        assertEquals(ThinkingLevel.MINIMAL, GeminiBrain.recommendedThinkingLevel(GeminiBrain.FALLBACK_MODEL_ID))
+        assertEquals(ThinkingLevel.LOW, GeminiBrain.recommendedThinkingLevel(GeminiBrain.TERTIARY_MODEL_ID))
     }
 
     @Test
@@ -96,6 +99,10 @@ class GeminiBrainTest {
         assertEquals(
             GeminiBrain.ErrorKind.SERVER_BUSY,
             GeminiBrain.classifyError(newFirebaseEx<ServerException>("HTTP 503 SERVICE_UNAVAILABLE"))
+        )
+        assertEquals(
+            GeminiBrain.ErrorKind.SERVER_BUSY,
+            GeminiBrain.classifyError(newFirebaseEx<ServerException>("HTTP 504 Gateway Timeout DEADLINE_EXCEEDED"))
         )
         assertEquals(
             GeminiBrain.ErrorKind.QUOTA,
@@ -231,13 +238,50 @@ class GeminiBrainTest {
             listOf(
                 GeminiBrain.DEFAULT_MODEL_ID,
                 GeminiBrain.DEFAULT_MODEL_ID,
-                GeminiBrain.DEFAULT_MODEL_ID,
                 GeminiBrain.FALLBACK_MODEL_ID
             ),
             modelsAttempted
         )
-        assertEquals(listOf(700L, 1400L), recordedDelays)
+        assertEquals(listOf(700L), recordedDelays)
+        assertEquals(700L, GeminiBrain.computeBackoffMs(0))
+        assertEquals(1400L, GeminiBrain.computeBackoffMs(1))
+        assertEquals(2800L, GeminiBrain.computeBackoffMs(2))
+        assertEquals(3500L, GeminiBrain.computeBackoffMs(3))
         assertEquals(2, brain.snapshotHistory().size)
+    }
+
+    @Test
+    fun `ask cascades through primary fallback and tertiary models on sustained 503 and 504 spikes`() = runBlocking {
+        val modelsAttempted = mutableListOf<String>()
+        val recordedDelays = mutableListOf<Long>()
+        val brain = GeminiBrain(
+            requestExecutor = { targetModel, _, _, _, _ ->
+                modelsAttempted.add(targetModel)
+                when (targetModel) {
+                    GeminiBrain.DEFAULT_MODEL_ID ->
+                        throw newFirebaseEx<ServerException>("503 high demand")
+                    GeminiBrain.FALLBACK_MODEL_ID ->
+                        throw newFirebaseEx<ServerException>("504 deadline exceeded")
+                    else -> "मैं यहीं हूँ, बताइए कैसे मदद करूँ?"
+                }
+            },
+            delayFn = { ms -> recordedDelays.add(ms) }
+        )
+
+        val result = brain.ask("MAX, तुम कैसी हो?")
+        assertTrue(result is GeminiBrain.Result.Success)
+        assertEquals("मैं यहीं हूँ, बताइए कैसे मदद करूँ?", (result as GeminiBrain.Result.Success).reply)
+        assertEquals(
+            listOf(
+                GeminiBrain.DEFAULT_MODEL_ID,
+                GeminiBrain.DEFAULT_MODEL_ID,
+                GeminiBrain.FALLBACK_MODEL_ID,
+                GeminiBrain.FALLBACK_MODEL_ID,
+                GeminiBrain.TERTIARY_MODEL_ID
+            ),
+            modelsAttempted
+        )
+        assertEquals(listOf(700L, 700L), recordedDelays)
     }
 
     @Test

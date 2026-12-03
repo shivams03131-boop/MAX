@@ -35,6 +35,12 @@ object MaxController {
         val postedOnce: Boolean = false
     )
 
+    data class PendingDeviceAction(
+        val actionType: DeviceCommandParser.ConfirmedActionType,
+        val title: String,
+        val prompt: String
+    )
+
     enum class WakeAction {
         NONE,
         WAKE_AND_LISTEN,
@@ -58,10 +64,17 @@ object MaxController {
         val conversationOn: Boolean = false,
         val wakeWordOn: Boolean = true,
         val langLabel: String = "हिंदी",
+        val showDeviceControls: Boolean = false,
+        val showInstalledApps: Boolean = false,
+        val installedApps: List<UniversalAppLauncher.InstalledAppInfo> = emptyList(),
+        val installedAppsQuery: String = "",
         val pendingCall: PendingCall? = null,
         val pendingContacts: List<PhoneActions.ContactCandidate> = emptyList(),
         val pendingAppChoices: List<UniversalAppLauncher.AppChoice> = emptyList(),
         val pendingComment: PendingSocialComment? = null,
+        val pendingDeviceAction: PendingDeviceAction? = null,
+        val pendingDevicePermission: DeviceControlManager.PermissionKind? = null,
+        val deviceStatus: DeviceControlManager.DeviceStatusSnapshot = DeviceControlManager.DeviceStatusSnapshot(),
         val needsNotificationAccess: Boolean = false,
         val needsAppCheckSetup: Boolean = false,
         val batteryOptimizationIgnored: Boolean = true,
@@ -118,6 +131,12 @@ object MaxController {
         ready = true
         app = ctx.applicationContext
         brain = GeminiBrain(context = app)
+        DeviceControlManager.setOnTorchChangedListener { enabled ->
+            _uiState.update {
+                it.copy(deviceStatus = it.deviceStatus.copy(torchEnabled = enabled))
+            }
+        }
+        DeviceControlManager.registerTorchCallback(app)
 
         voice = MaxVoice(
             app,
@@ -249,7 +268,13 @@ object MaxController {
 
     fun refreshDeviceStates(ctx: Context = if (ready) app else throw IllegalStateException()) {
         val ignored = isIgnoringBatteryOptimizations(ctx)
-        _uiState.update { it.copy(batteryOptimizationIgnored = ignored) }
+        val snapshot = DeviceControlManager.getStatusSnapshot(ctx)
+        _uiState.update {
+            it.copy(
+                batteryOptimizationIgnored = ignored,
+                deviceStatus = snapshot
+            )
+        }
     }
 
     internal fun isIgnoringBatteryOptimizations(ctx: Context): Boolean {
@@ -572,9 +597,12 @@ object MaxController {
 
     fun launchAppChoice(choice: UniversalAppLauncher.AppChoice) {
         _uiState.update { it.copy(pendingAppChoices = emptyList()) }
+        if (!ready) return
+        if (UniversalAppLauncher.shouldBlockDuplicateLaunch(choice.packageName)) return
         val isHindi = speech.isHindiSelected()
         when (val outcome = UniversalAppLauncher.launchChoice(app, choice)) {
             is UniversalAppLauncher.LaunchOutcome.Launched -> {
+                UniversalAppLauncher.recordAppLaunch(outcome.packageName)
                 postSpeechEmotion = HaruState.HAPPY
                 say(if (isHindi) "${outcome.appLabel} खोल रही हूँ।" else "Opening ${outcome.appLabel}.")
             }
@@ -622,6 +650,239 @@ object MaxController {
 
     fun dismissNotificationAccessPrompt() {
         _uiState.update { it.copy(needsNotificationAccess = false) }
+    }
+
+    fun openDeviceControlScreen() {
+        if (ready) refreshDeviceStates(app)
+        _uiState.update { it.copy(showDeviceControls = true) }
+    }
+
+    fun closeDeviceControlScreen() {
+        _uiState.update { it.copy(showDeviceControls = false) }
+    }
+
+    fun confirmPendingDeviceAction() {
+        val pending = _uiState.value.pendingDeviceAction ?: return
+        _uiState.update { it.copy(pendingDeviceAction = null) }
+        if (!ready) return
+        val isHindi = speech.isHindiSelected()
+        val outcome = when (pending.actionType) {
+            DeviceCommandParser.ConfirmedActionType.DISABLE_WIFI_LEGACY ->
+                DeviceControlManager.setWifiEnabled(app, enable = false, isHindi = isHindi)
+            DeviceCommandParser.ConfirmedActionType.DISABLE_BLUETOOTH_LEGACY ->
+                DeviceControlManager.setBluetoothEnabled(app, enable = false, isHindi = isHindi)
+            DeviceCommandParser.ConfirmedActionType.ENABLE_DND ->
+                DeviceControlManager.setDoNotDisturb(app, enable = true, isHindi = isHindi)
+        }
+        applyDeviceOutcome(outcome)
+    }
+
+    fun cancelPendingDeviceAction() {
+        if (_uiState.value.pendingDeviceAction == null) return
+        _uiState.update { it.copy(pendingDeviceAction = null) }
+        postSpeechEmotion = HaruState.IDLE
+        if (ready) {
+            say(
+                if (speech.isHindiSelected()) "ठीक है, बदलाव रद्द कर दिया।"
+                else "Okay, cancelled that change."
+            )
+        }
+    }
+
+    fun dismissPendingDevicePermission() {
+        _uiState.update { it.copy(pendingDevicePermission = null) }
+    }
+
+    fun openPermissionSettings(kind: DeviceControlManager.PermissionKind) {
+        _uiState.update { it.copy(pendingDevicePermission = null) }
+        if (!ready) return
+        when (kind) {
+            DeviceControlManager.PermissionKind.WRITE_SETTINGS ->
+                DeviceControlManager.openWriteSettingsPermission(app)
+            DeviceControlManager.PermissionKind.NOTIFICATION_POLICY ->
+                DeviceControlManager.openDndPolicyAccessSettings(app)
+            DeviceControlManager.PermissionKind.NOTIFICATION_LISTENER ->
+                openNotificationListenerSettings(app)
+            DeviceControlManager.PermissionKind.BLUETOOTH_CONNECT ->
+                DeviceControlManager.openSettingsTarget(app, DeviceControlManager.SettingsTarget.BLUETOOTH)
+        }
+    }
+
+    fun toggleTorchFromUi() {
+        if (!ready) return
+        val next = !_uiState.value.deviceStatus.torchEnabled
+        applyDeviceOutcome(DeviceControlManager.setTorch(app, next, speech.isHindiSelected()), speakReply = false)
+    }
+
+    fun toggleWifiFromUi() {
+        if (!ready) return
+        val current = _uiState.value.deviceStatus.wifiEnabled ?: false
+        applyDeviceOutcome(DeviceControlManager.setWifiEnabled(app, !current, speech.isHindiSelected()), speakReply = false)
+    }
+
+    fun toggleBluetoothFromUi() {
+        if (!ready) return
+        val current = _uiState.value.deviceStatus.bluetoothEnabled ?: false
+        applyDeviceOutcome(DeviceControlManager.setBluetoothEnabled(app, !current, speech.isHindiSelected()), speakReply = false)
+    }
+
+    fun openHotspotFromUi() {
+        if (!ready) return
+        applyDeviceOutcome(DeviceControlManager.handleHotspotCommand(app, speech.isHindiSelected()), speakReply = false)
+    }
+
+    fun toggleDndFromUi() {
+        if (!ready) return
+        val next = !_uiState.value.deviceStatus.dndEnabled
+        applyDeviceOutcome(DeviceControlManager.setDoNotDisturb(app, next, speech.isHindiSelected()), speakReply = false)
+    }
+
+    fun setMediaVolumePercentFromUi(percent: Int) {
+        if (!ready) return
+        applyDeviceOutcome(
+            DeviceControlManager.setVolumePercent(app, DeviceControlManager.VolumeStream.MEDIA, percent, speech.isHindiSelected()),
+            speakReply = false
+        )
+    }
+
+    fun setRingVolumePercentFromUi(percent: Int) {
+        if (!ready) return
+        applyDeviceOutcome(
+            DeviceControlManager.setVolumePercent(app, DeviceControlManager.VolumeStream.RING, percent, speech.isHindiSelected()),
+            speakReply = false
+        )
+    }
+
+    fun toggleMediaMuteFromUi() {
+        if (!ready) return
+        val dir = if (_uiState.value.deviceStatus.isMediaMuted) {
+            DeviceControlManager.VolumeDirection.UNMUTE
+        } else {
+            DeviceControlManager.VolumeDirection.MUTE
+        }
+        applyDeviceOutcome(
+            DeviceControlManager.adjustVolume(app, DeviceControlManager.VolumeStream.MEDIA, dir, speech.isHindiSelected()),
+            speakReply = false
+        )
+    }
+
+    fun setBrightnessPercentFromUi(percent: Int) {
+        if (!ready) return
+        applyDeviceOutcome(
+            DeviceControlManager.setBrightnessPercent(app, percent, speech.isHindiSelected()),
+            speakReply = false
+        )
+    }
+
+    fun openSettingsTargetFromUi(target: DeviceControlManager.SettingsTarget) {
+        if (!ready) return
+        DeviceControlManager.openSettingsTarget(app, target)
+    }
+
+    fun openInstalledAppsSheet(initialQuery: String = "") {
+        val discovered = if (ready) {
+            UniversalAppLauncher.listLaunchableAppsSorted(app, includeDisabled = false)
+        } else {
+            emptyList()
+        }
+        _uiState.update {
+            it.copy(
+                installedApps = discovered,
+                installedAppsQuery = initialQuery,
+                showInstalledApps = true
+            )
+        }
+    }
+
+    fun closeInstalledAppsSheet() {
+        _uiState.update { it.copy(showInstalledApps = false, installedAppsQuery = "") }
+    }
+
+    fun launchInstalledAppFromSheet(appInfo: UniversalAppLauncher.InstalledAppInfo) {
+        if (!ready) return
+        if (UniversalAppLauncher.shouldBlockDuplicateLaunch(appInfo.packageName)) return
+        _uiState.update { it.copy(showInstalledApps = false, installedAppsQuery = "") }
+        val isHindi = speech.isHindiSelected()
+        when (val outcome = UniversalAppLauncher.launchInstalledApp(app, appInfo)) {
+            is UniversalAppLauncher.LaunchOutcome.Launched -> {
+                UniversalAppLauncher.recordAppLaunch(outcome.packageName)
+                postSpeechEmotion = HaruState.HAPPY
+                say(if (isHindi) "${outcome.appLabel} खोल रही हूँ।" else "Opening ${outcome.appLabel}.")
+            }
+            is UniversalAppLauncher.LaunchOutcome.Disabled -> {
+                postSpeechEmotion = HaruState.SAD
+                say(
+                    if (isHindi) "यह ऐप (${outcome.appLabel}) आपके फोन में बंद (disabled) है।"
+                    else "${outcome.appLabel} is disabled on your phone."
+                )
+            }
+            is UniversalAppLauncher.LaunchOutcome.NoLauncherActivity -> {
+                postSpeechEmotion = HaruState.SAD
+                say(
+                    if (isHindi) "${outcome.appLabel} ऐप को सीधे खोलने के लिए कोई launcher स्क्रीन नहीं मिली।"
+                    else "${outcome.appLabel} doesn't have a launchable screen."
+                )
+            }
+            else -> {
+                postSpeechEmotion = HaruState.SAD
+                say(
+                    if (isHindi) "${appInfo.displayLabel} ऐप खोलने में दिक्कत आई।"
+                    else "Couldn't open ${appInfo.displayLabel}."
+                )
+            }
+        }
+    }
+
+    fun launchBuiltInAppFromUi(spokenName: String) {
+        if (!ready) return
+        when (spokenName.lowercase()) {
+            "camera" -> PhoneActions.openCamera(app)
+            "contacts" -> PhoneActions.openContacts(app)
+            else -> PhoneActions.openApp(app, spokenName)
+        }
+    }
+
+    private fun applyDeviceOutcome(
+        outcome: DeviceControlManager.ActionOutcome,
+        speakReply: Boolean = true
+    ) {
+        if (ready) refreshDeviceStates(app)
+        when (outcome) {
+            is DeviceControlManager.ActionOutcome.Succeeded -> {
+                _uiState.update { it.copy(pendingDevicePermission = null, reply = outcome.message, haruState = outcome.emotion) }
+                if (speakReply) {
+                    postSpeechEmotion = outcome.emotion
+                    say(outcome.message)
+                }
+            }
+            is DeviceControlManager.ActionOutcome.OpenedSettingsPanel -> {
+                _uiState.update { it.copy(pendingDevicePermission = null, reply = outcome.message, haruState = HaruState.IDLE) }
+                if (speakReply) {
+                    postSpeechEmotion = HaruState.IDLE
+                    say(outcome.message)
+                }
+            }
+            is DeviceControlManager.ActionOutcome.NeedsPermission -> {
+                _uiState.update {
+                    it.copy(
+                        pendingDevicePermission = outcome.permission,
+                        reply = outcome.message,
+                        haruState = HaruState.SAD
+                    )
+                }
+                if (speakReply) {
+                    postSpeechEmotion = HaruState.SAD
+                    say(outcome.message)
+                }
+            }
+            is DeviceControlManager.ActionOutcome.FailedOrRestricted -> {
+                _uiState.update { it.copy(reply = outcome.message, haruState = HaruState.SAD) }
+                if (speakReply) {
+                    postSpeechEmotion = HaruState.SAD
+                    say(outcome.message)
+                }
+            }
+        }
     }
 
     fun notifyMicPermissionMissing() {
@@ -697,6 +958,23 @@ object MaxController {
             }
         }
 
+        // Priority 2.5: Awaiting yes/no confirmation for high-impact device action (e.g., DND, legacy Wi-Fi/BT off)
+        if (_uiState.value.pendingDeviceAction != null) {
+            val lower = command.lowercase()
+            when {
+                isAffirmative(lower) -> {
+                    _uiState.update { it.copy(heard = text) }
+                    confirmPendingDeviceAction()
+                    return
+                }
+                isNegative(lower) -> {
+                    _uiState.update { it.copy(heard = text) }
+                    cancelPendingDeviceAction()
+                    return
+                }
+            }
+        }
+
         // Priority 3: Awaiting disambiguation among duplicate/multiple matching contacts
         val pendingContacts = _uiState.value.pendingContacts
         if (pendingContacts.isNotEmpty()) {
@@ -728,6 +1006,42 @@ object MaxController {
                 _uiState.update { it.copy(heard = text) }
                 launchAppChoice(selected)
                 return
+            }
+        }
+
+        // Priority 4.5: Awaiting selection from the open Installed Apps List
+        if (_uiState.value.showInstalledApps && _uiState.value.installedApps.isNotEmpty()) {
+            val lower = command.lowercase()
+            if (isNegative(lower) || lower in setOf("close", "बंद करो")) {
+                _uiState.update { it.copy(heard = text) }
+                closeInstalledAppsSheet()
+                return
+            }
+            when (val matched = UniversalAppLauncher.matchApps(command, _uiState.value.installedApps)) {
+                is UniversalAppLauncher.MatchDecision.ExactOrBest -> {
+                    _uiState.update { it.copy(heard = text) }
+                    launchInstalledAppFromSheet(matched.app)
+                    return
+                }
+                is UniversalAppLauncher.MatchDecision.Ambiguous -> {
+                    _uiState.update {
+                        it.copy(
+                            heard = text,
+                            showInstalledApps = false,
+                            pendingAppChoices = matched.candidates.map { c ->
+                                UniversalAppLauncher.AppChoice(c.displayLabel, c.packageName, c.activityName, c.userHandle)
+                            }
+                        )
+                    }
+                    postSpeechEmotion = HaruState.LISTENING
+                    val names = matched.candidates.joinToString(", ") { it.displayLabel }
+                    say(
+                        if (speech.isHindiSelected()) "एक से ज़्यादा ऐप मिले: $names। कौन सा खोलूँ?"
+                        else "Found multiple matching apps: $names. Which one should I open?"
+                    )
+                    return
+                }
+                UniversalAppLauncher.MatchDecision.NoMatch -> Unit
             }
         }
 
@@ -794,7 +1108,44 @@ object MaxController {
                 say(outcome.reply)
             }
             is CommandRouter.CommandOutcome.Handled -> {
+                if (ready) refreshDeviceStates(app)
                 postSpeechEmotion = outcome.emotion
+                say(outcome.reply)
+            }
+            is CommandRouter.CommandOutcome.NeedsDeviceConfirmation -> {
+                _uiState.update {
+                    it.copy(
+                        pendingDeviceAction = PendingDeviceAction(
+                            actionType = outcome.actionType,
+                            title = outcome.title,
+                            prompt = outcome.prompt
+                        )
+                    )
+                }
+                postSpeechEmotion = HaruState.LISTENING
+                say(outcome.prompt)
+            }
+            is CommandRouter.CommandOutcome.NeedsDevicePermission -> {
+                _uiState.update {
+                    it.copy(pendingDevicePermission = outcome.permission)
+                }
+                postSpeechEmotion = HaruState.SAD
+                say(outcome.prompt)
+            }
+            is CommandRouter.CommandOutcome.OpenDeviceControlScreen -> {
+                openDeviceControlScreen()
+                postSpeechEmotion = HaruState.HAPPY
+                say(outcome.reply)
+            }
+            is CommandRouter.CommandOutcome.ShowInstalledApps -> {
+                _uiState.update {
+                    it.copy(
+                        installedApps = outcome.apps,
+                        installedAppsQuery = outcome.initialQuery,
+                        showInstalledApps = true
+                    )
+                }
+                postSpeechEmotion = HaruState.HAPPY
                 say(outcome.reply)
             }
             is CommandRouter.CommandOutcome.NeedsCallConfirmation -> {
