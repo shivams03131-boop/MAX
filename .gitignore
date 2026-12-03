@@ -6,3 +6,7 @@ local.properties
 *.iml
 .idea/
 .DS_Store
+*.jks
+*.p12
+*release*.keystore
+upload-keystore*

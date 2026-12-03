@@ -17,6 +17,7 @@ private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_S
 /**
  * Debug-only App Check provider installer.
  * Lives under src/debug so firebase-appcheck-debug and debug token logic are never compiled into release builds.
+ * Normal Play Store release builds never use this implementation.
  */
 internal fun installAppCheckProvider(context: Context, intent: Intent?): Boolean {
     val persistenceKey = FirebaseApp.getInstance().persistenceKey

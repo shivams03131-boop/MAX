@@ -105,3 +105,46 @@ jobs:
           name: MAX-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Prepare Release upload keystore from GitHub Secrets
+        id: release_signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_ALIAS" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/release-upload.jks"
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            echo "RELEASE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "Release upload keystore prepared in temporary runner storage."
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Release signing secrets (RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD) are not configured; building unsigned release artifacts only."
+          fi
+
+      - name: Build Release APK & App Bundle (AAB)
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
+
+      - name: Verify Signed Release AAB
+        if: steps.release_signing.outputs.configured == 'true'
+        run: |
+          jarsigner -verify -strict app/build/outputs/bundle/release/app-release.aab
+
+      - name: Clean up temporary Release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-upload.jks"
+
+      - name: Upload Signed Release AAB Artifact
+        if: steps.release_signing.outputs.configured == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: MAX-release-aab-signed
+          path: app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error

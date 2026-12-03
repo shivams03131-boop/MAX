@@ -17,12 +17,46 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val releaseKeystorePath = (System.getenv("RELEASE_KEYSTORE_PATH")
+        ?: project.findProperty("RELEASE_KEYSTORE_PATH")?.toString())
+        ?.trim()
+        .orEmpty()
+    val releaseStorePassword = (System.getenv("RELEASE_STORE_PASSWORD")
+        ?: project.findProperty("RELEASE_STORE_PASSWORD")?.toString())
+        ?.trim()
+        .orEmpty()
+    val releaseKeyAlias = (System.getenv("RELEASE_KEY_ALIAS")
+        ?: project.findProperty("RELEASE_KEY_ALIAS")?.toString())
+        ?.trim()
+        .orEmpty()
+    val releaseKeyPassword = (System.getenv("RELEASE_KEY_PASSWORD")
+        ?: project.findProperty("RELEASE_KEY_PASSWORD")?.toString())
+        ?.trim()
+        .orEmpty()
+    val releaseKeystoreFile = releaseKeystorePath.takeIf { it.isNotEmpty() }?.let { file(it) }
+    val hasReleaseSigning = releaseKeystoreFile != null &&
+        releaseKeystoreFile.isFile &&
+        releaseStorePassword.isNotEmpty() &&
+        releaseKeyAlias.isNotEmpty() &&
+        releaseKeyPassword.isNotEmpty()
+
     signingConfigs {
         getByName("debug") {
             storeFile = file("${rootDir}/debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
+        }
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
         }
     }
 
@@ -40,7 +74,11 @@ android {
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            // Never sign Release builds with debug.keystore; only attach release signingConfig
+            // when protected RELEASE_KEYSTORE_* credentials are supplied.
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

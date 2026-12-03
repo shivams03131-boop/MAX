@@ -18,6 +18,11 @@ private var appCheckConfigured = false
 fun configureAppCheck(context: Context, intent: Intent?) {
     synchronized(appCheckLock) {
         try {
+            val hasIntentDebugToken = BuildConfig.DEBUG &&
+                !intent?.getStringExtra("FIREBASE_APPCHECK_DEBUG_TOKEN").isNullOrBlank()
+            if (appCheckConfigured && !hasIntentDebugToken) {
+                return
+            }
             val appCtx = context.applicationContext ?: context
             if (FirebaseApp.getApps(appCtx).isEmpty()) {
                 FirebaseApp.initializeApp(appCtx)

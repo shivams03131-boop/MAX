@@ -54,7 +54,7 @@ class AppCheckInitTest {
     }
 
     @Test
-    fun `configureAppCheck installs debug provider and persists intent debug secret`() {
+    fun `configureAppCheck installs variant provider and handles debug intent secret only in debug builds`() {
         val syntheticSecret = "unit-test-debug-token-0000"
         val launchIntent = Intent().putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", syntheticSecret)
 
@@ -67,11 +67,16 @@ class AppCheckInitTest {
             "com.google.firebase.appcheck.debug.store.$persistenceKey",
             Context.MODE_PRIVATE
         )
-        assertEquals(
-            syntheticSecret,
-            prefs.getString("com.google.firebase.appcheck.debug.DEBUG_SECRET", null)
-        )
-        assertEquals(syntheticSecret, getLocalDebugTokenForSetup(context))
+        if (BuildConfig.DEBUG) {
+            assertEquals(
+                syntheticSecret,
+                prefs.getString("com.google.firebase.appcheck.debug.DEBUG_SECRET", null)
+            )
+            assertEquals(syntheticSecret, getLocalDebugTokenForSetup(context))
+        } else {
+            assertEquals(null, prefs.getString("com.google.firebase.appcheck.debug.DEBUG_SECRET", null))
+            assertEquals(null, getLocalDebugTokenForSetup(context))
+        }
     }
 
     @Test
@@ -80,16 +85,26 @@ class AppCheckInitTest {
         assertTrue(ensureAppCheckConfigured(context))
         assertTrue(isAppCheckConfigured())
 
-        val generated = getLocalDebugTokenForSetup(context)
-        assertNotNull(generated)
-        assertTrue(generated!!.isNotBlank())
-        assertEquals(generated, getLocalDebugTokenForSetup(context))
+        val token = getLocalDebugTokenForSetup(context)
+        if (BuildConfig.DEBUG) {
+            assertNotNull(token)
+            assertTrue(token!!.isNotBlank())
+            assertEquals(token, getLocalDebugTokenForSetup(context))
+        } else {
+            assertEquals(null, token)
+        }
     }
 
     @Test
-    fun `debug BuildConfig exposes APP_CHECK_DEBUG_TOKEN safely without hardcoded secret`() {
-        assertTrue(BuildConfig.DEBUG)
-        assertNotNull(BuildConfig.APP_CHECK_DEBUG_TOKEN)
-        assertEquals("", BuildConfig.APP_CHECK_DEBUG_TOKEN)
+    fun `BuildConfig separates debug App Check token field from release builds`() {
+        val field = runCatching {
+            BuildConfig::class.java.getDeclaredField("APP_CHECK_DEBUG_TOKEN")
+        }.getOrNull()
+        if (BuildConfig.DEBUG) {
+            assertNotNull(field)
+            assertEquals("", field!!.get(null) as? String)
+        } else {
+            assertEquals(null, field)
+        }
     }
 }

@@ -792,7 +792,8 @@ class GeminiBrain(
         internal fun formatErrorMessage(
             kind: ErrorKind,
             isHindi: Boolean,
-            detail: String? = null
+            detail: String? = null,
+            isDebugBuild: Boolean = BuildConfig.DEBUG
         ): String {
             val cleanDetail = detail?.trim()?.takeIf { it.isNotEmpty() }
             val suffix = if (cleanDetail != null) " ($cleanDetail)" else ""
@@ -812,10 +813,18 @@ class GeminiBrain(
                 } else {
                     "Gemini API key is missing, invalid, or restricted. Check Firebase project credentials$suffix."
                 }
-                ErrorKind.APP_CHECK -> if (isHindi) {
-                    "Firebase App Check सत्यापन असफल रहा (403)। इस APK के लिए Firebase Console में App Check debug टोकन या Play Integrity सत्यापन आवश्यक है$suffix।"
+                ErrorKind.APP_CHECK -> if (isDebugBuild) {
+                    if (isHindi) {
+                        "Firebase App Check सत्यापन असफल रहा (403)। इस Debug APK के लिए Firebase Console में App Check debug टोकन पंजीकृत करें$suffix।"
+                    } else {
+                        "Firebase App Check verification failed (403). Register this debug build's App Check debug token in Firebase Console$suffix."
+                    }
                 } else {
-                    "Firebase App Check verification failed (403). Register this build's App Check debug token or Play Integrity SHA-256 in Firebase Console$suffix."
+                    if (isHindi) {
+                        "ऐप सुरक्षा सत्यापन (Play Integrity) पूरा नहीं हो सका। कृपया सुनिश्चित करें कि MAX Google Play Store से इंस्टॉल है और दोबारा कोशिश करें।"
+                    } else {
+                        "App security verification (Play Integrity) failed. Please make sure MAX is installed from Google Play and try again."
+                    }
                 }
                 ErrorKind.SERVICE_DISABLED -> if (isHindi) {
                     "इस Firebase प्रोजेक्ट में Gemini / Firebase AI Logic सेवा सक्रिय नहीं है या कॉन्फ़िगरेशन अधूरा है$suffix।"

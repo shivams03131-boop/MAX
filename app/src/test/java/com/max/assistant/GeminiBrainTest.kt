@@ -212,6 +212,23 @@ class GeminiBrainTest {
             detail = "ServerException: 500"
         )
         assertTrue(unknownHi.contains("ServerException: 500"))
+
+        val releaseAppCheckEn = GeminiBrain.formatErrorMessage(
+            GeminiBrain.ErrorKind.APP_CHECK,
+            isHindi = false,
+            detail = "403",
+            isDebugBuild = false
+        )
+        val releaseAppCheckHi = GeminiBrain.formatErrorMessage(
+            GeminiBrain.ErrorKind.APP_CHECK,
+            isHindi = true,
+            detail = "403",
+            isDebugBuild = false
+        )
+        assertTrue(releaseAppCheckEn.contains("Play Integrity"))
+        assertFalse(releaseAppCheckEn.contains("debug", ignoreCase = true))
+        assertTrue(releaseAppCheckHi.contains("Play Integrity"))
+        assertFalse(releaseAppCheckHi.contains("debug", ignoreCase = true))
     }
 
     @Test
