@@ -140,12 +140,13 @@ public class LAppMinimumDelegate {
             if (model != null && model.getModel() != null) {
                 model.reloadRenderer();
             } else {
-                Log.w(TAG, "Haru model was missing on surface recreation; reloading assets.");
-                live2DManager.loadModel("Haru");
+                String activeModelDir = com.max.assistant.Live2DModelCatalog.INSTANCE.selectActiveModelDir(getContext());
+                Log.w(TAG, "Live2D model was missing on surface recreation; reloading " + activeModelDir);
+                live2DManager.loadModel(activeModelDir);
                 model = live2DManager.getModel(0);
             }
         } else if (model == null || model.getModel() == null) {
-            Log.e(TAG, "Haru Live2D model failed to initialize during onSurfaceCreated.");
+            Log.e(TAG, "Live2D model failed to initialize during onSurfaceCreated.");
         }
 
         glResourcesReady = shadersReady && model != null && model.getModel() != null;

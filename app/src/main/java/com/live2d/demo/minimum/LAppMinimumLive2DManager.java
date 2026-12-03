@@ -10,6 +10,7 @@ package com.live2d.demo.minimum;
 import android.util.Log;
 import com.live2d.sdk.cubism.framework.math.CubismMatrix44;
 import com.live2d.sdk.cubism.framework.rendering.android.CubismOffscreenManagerAndroid;
+import com.max.assistant.Live2DModelCatalog;
 
 public class LAppMinimumLive2DManager {
     private static final String TAG = "Live2DManager";
@@ -105,7 +106,10 @@ public class LAppMinimumLive2DManager {
     private static LAppMinimumLive2DManager s_instance;
 
     private LAppMinimumLive2DManager() {
-        loadModel("Haru");
+        String activeDir = Live2DModelCatalog.INSTANCE.selectActiveModelDir(
+            LAppMinimumDelegate.getInstance().getContext()
+        );
+        loadModel(activeDir);
     }
 
     private LAppMinimumModel model;

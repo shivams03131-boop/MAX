@@ -33,6 +33,39 @@ object HaruAnimationProfile {
         HaruState.ERROR -> "F03"
     }
 
+    /**
+     * Semantic candidate list supporting both new character rigs (Idle/Listening/Speaking/Happy...)
+     * and Haru's F01..F08 expression IDs.
+     */
+    fun expressionCandidatesFor(state: HaruState): List<String> = when (state) {
+        HaruState.IDLE -> listOf("Idle", "Neutral", "Default", "F01")
+        HaruState.LISTENING -> listOf("Listening", "Curious", "Attentive", "F06", "F01")
+        HaruState.THINKING -> listOf("Thinking", "F04", "F01")
+        HaruState.SPEAKING -> listOf("Speaking", "Talk", "Smile", "F01")
+        HaruState.HAPPY -> listOf("Happy", "Joy", "F05", "F07")
+        HaruState.SAD -> listOf("Sad", "Sorry", "F03")
+        HaruState.GREETING -> listOf("Greeting", "Happy", "Wave", "F07", "F05")
+        HaruState.ERROR -> listOf("Error", "Sad", "F03")
+    }
+
+    fun resolveExpression(state: HaruState, availableExpressions: Set<String>): String? =
+        expressionCandidatesFor(state).firstOrNull { candidate ->
+            availableExpressions.any { it.equals(candidate, ignoreCase = true) }
+        }?.let { match ->
+            availableExpressions.first { it.equals(match, ignoreCase = true) }
+        }
+
+    fun motionGroupsFor(state: HaruState): List<String> = when (state) {
+        HaruState.IDLE -> listOf("Idle")
+        HaruState.LISTENING -> listOf("Listening", "Idle")
+        HaruState.THINKING -> listOf("Thinking", "Idle")
+        HaruState.SPEAKING -> listOf("Speaking", "TapBody", "Idle")
+        HaruState.HAPPY -> listOf("Happy", "TapBody", "Idle")
+        HaruState.SAD -> listOf("Sad", "Idle")
+        HaruState.GREETING -> listOf("Greeting", "Happy", "TapBody", "Idle")
+        HaruState.ERROR -> listOf("Error", "Sad", "Idle")
+    }
+
     fun prefersBodyMotion(state: HaruState): Boolean = when (state) {
         HaruState.GREETING, HaruState.HAPPY -> true
         else -> false

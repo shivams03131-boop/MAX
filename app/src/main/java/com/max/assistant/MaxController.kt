@@ -66,6 +66,8 @@ object MaxController {
         val langLabel: String = "हिंदी",
         val showDeviceControls: Boolean = false,
         val showInstalledApps: Boolean = false,
+        val showAvatarPackSheet: Boolean = false,
+        val previewNewCharacter: Boolean = false,
         val installedApps: List<UniversalAppLauncher.InstalledAppInfo> = emptyList(),
         val installedAppsQuery: String = "",
         val pendingCall: PendingCall? = null,
@@ -1403,6 +1405,18 @@ object MaxController {
         lastCommandTimestampMs = 0L
         lastCommandFailed = false
         inFlightAiNormalized = null
+    }
+
+    fun openAvatarPackSheet() {
+        _uiState.update { it.copy(showAvatarPackSheet = true) }
+    }
+
+    fun closeAvatarPackSheet() {
+        _uiState.update { it.copy(showAvatarPackSheet = false) }
+    }
+
+    fun setPreviewNewCharacter(enabled: Boolean) {
+        _uiState.update { it.copy(previewNewCharacter = enabled) }
     }
 
     internal fun setStateForTesting(transform: (UiState) -> UiState) {

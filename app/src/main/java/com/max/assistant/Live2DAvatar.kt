@@ -23,7 +23,12 @@ object Live2DHost {
     fun getOrCreate(ctx: Context): Live2DTextureView {
         LAppMinimumDelegate.getInstance().setContext(ctx)
         view?.let { existing ->
-            if (existing.context === ctx) return existing
+            if (existing.context === ctx && existing.isAttachedToWindow) {
+                existing.onResume()
+                return existing
+            }
+            existing.stopRendering()
+            view = null
         }
         return Live2DTextureView(ctx, GLRendererMinimum()).apply {
             setOnTouchListener { v, event ->

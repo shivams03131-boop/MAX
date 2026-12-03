@@ -111,4 +111,57 @@ class HaruAssetsAndModelConfigTest {
         val bytes = com.live2d.demo.minimum.LAppMinimumPal.loadFileAsBytes(ctx, "Haru/Haru.model3.json")
         assertTrue("Expected Haru.model3.json bytes to load with Context", bytes.isNotEmpty())
     }
+
+    @Test
+    fun `Live2DModelCatalog validates genuine moc3 packs, rejects fake moc3, and preserves Haru until MaxGirl is installed`() {
+        val fakeEmpty = ByteArray(0)
+        val fakeText = "FAKE_MOC3_HEADER_NOT_REAL_CUBISM_BINARY".repeat(4).toByteArray()
+        assertTrue("Valid MOC3 header must have >=64 bytes", !Live2DModelCatalog.isValidMoc3Bytes(fakeEmpty))
+        assertTrue("Fake text moc3 must be rejected", !Live2DModelCatalog.isValidMoc3Bytes(fakeText))
+        assertTrue(
+            "Authentic Haru.moc3 must pass header verification",
+            Live2DModelCatalog.isValidMoc3Bytes(readAssetBytes("Haru.moc3"))
+        )
+
+        val (replacement, fallback) = Live2DModelCatalog.inspectStatus(ctx)
+        assertTrue("Fallback Haru Cubism pack must remain valid and intact", fallback.isValidCubismPack)
+        assertTrue("Haru moc3 must be valid", fallback.hasValidMoc3)
+        assertTrue("Haru physics must be present", fallback.hasPhysics)
+        assertTrue("Haru EyeBlink & LipSync must be present", fallback.hasEyeBlinkGroup && fallback.hasLipSyncGroup)
+
+        // Until authentic MaxGirl.moc3 is added, active dir stays Haru cleanly without fake moc3 loading
+        assertTrue(!replacement.isValidCubismPack)
+        org.junit.Assert.assertEquals(Live2DModelCatalog.FALLBACK_MODEL_DIR, Live2DModelCatalog.selectActiveModelDir(ctx))
+    }
+
+    @Test
+    fun `HaruAnimationProfile resolves both semantic MaxGirl states and Haru F01-F08 fallbacks`() {
+        val semanticSet = setOf("Idle", "Listening", "Thinking", "Speaking", "Happy", "Sad", "Greeting", "Error")
+        for (state in HaruState.entries) {
+            val resolved = HaruAnimationProfile.resolveExpression(state, semanticSet)
+            assertTrue("Expected semantic expression for $state", resolved != null && resolved in semanticSet)
+        }
+
+        val haruSet = HaruAnimationProfile.VALID_EXPRESSIONS
+        for (state in HaruState.entries) {
+            val resolved = HaruAnimationProfile.resolveExpression(state, haruSet)
+            org.junit.Assert.assertEquals(HaruAnimationProfile.expressionFor(state), resolved)
+        }
+    }
+
+    @Test
+    fun `fullbody anime character drawable has genuine transparent RGBA corners and solid subject`() {
+        val img = ctx.resources.openRawResource(R.drawable.img_max_girl_fullbody).use {
+            javax.imageio.ImageIO.read(it)
+        }
+        org.junit.Assert.assertNotNull("Expected img_max_girl_fullbody drawable to decode", img)
+        assertTrue("Expected alpha channel", img.colorModel.hasAlpha())
+        assertTrue("Expected full-body portrait aspect ratio (height > width * 1.8)", img.height > img.width * 1.8)
+        val topLeftAlpha = (img.getRGB(0, 0) ushr 24) and 0xFF
+        val topRightAlpha = (img.getRGB(img.width - 1, 0) ushr 24) and 0xFF
+        val torsoAlpha = (img.getRGB(img.width / 2, (img.height * 0.30).toInt()) ushr 24) and 0xFF
+        org.junit.Assert.assertEquals("Top-left background must be transparent", 0, topLeftAlpha)
+        org.junit.Assert.assertEquals("Top-right background must be transparent", 0, topRightAlpha)
+        assertTrue("Torso pixel must be opaque, was $torsoAlpha", torsoAlpha > 200)
+    }
 }

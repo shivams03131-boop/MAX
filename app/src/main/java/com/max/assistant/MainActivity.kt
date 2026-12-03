@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Hearing
@@ -92,6 +93,7 @@ import com.live2d.demo.minimum.LAppMinimumDelegate
 import com.max.assistant.ui.theme.MaxBackground
 import com.max.assistant.ui.theme.MaxSecondary
 import com.max.assistant.ui.theme.MaxStatusPink
+import com.max.assistant.ui.theme.MaxSurface
 import com.max.assistant.ui.theme.MaxTheme
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -275,7 +277,8 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                 AvatarStage(
                     haruState = state.haruState,
                     waving = state.waving,
-                    useLive2D = useLive2D,
+                    useLive2D = useLive2D && !state.previewNewCharacter,
+                    onOpenAvatarPackSheet = { MaxController.openAvatarPackSheet() },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -344,7 +347,8 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                 AvatarStage(
                     haruState = state.haruState,
                     waving = state.waving,
-                    useLive2D = useLive2D,
+                    useLive2D = useLive2D && !state.previewNewCharacter,
+                    onOpenAvatarPackSheet = { MaxController.openAvatarPackSheet() },
                     modifier = Modifier
                         .height(160.dp)
                         .fillMaxWidth()
@@ -405,7 +409,8 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                 AvatarStage(
                     haruState = state.haruState,
                     waving = state.waving,
-                    useLive2D = useLive2D,
+                    useLive2D = useLive2D && !state.previewNewCharacter,
+                    onOpenAvatarPackSheet = { MaxController.openAvatarPackSheet() },
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 140.dp)
@@ -498,6 +503,19 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
         )
     }
 
+    if (state.showAvatarPackSheet) {
+        val (replacementReport, fallbackReport) = remember {
+            Live2DModelCatalog.inspectStatus(ctx)
+        }
+        AvatarPackSheet(
+            replacementReport = replacementReport,
+            fallbackReport = fallbackReport,
+            previewNewCharacter = state.previewNewCharacter,
+            onTogglePreviewNewCharacter = { MaxController.setPreviewNewCharacter(it) },
+            onDismiss = { MaxController.closeAvatarPackSheet() }
+        )
+    }
+
     if (showVoiceSettings) {
         VoiceSettingsSheet(
             settings = state.voiceSettings,
@@ -515,6 +533,7 @@ private fun AvatarStage(
     haruState: HaruState,
     waving: Boolean,
     useLive2D: Boolean,
+    onOpenAvatarPackSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val cdAvatar = stringResource(R.string.cd_avatar)
@@ -536,6 +555,35 @@ private fun AvatarStage(
                 waving = waving,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+
+        Surface(
+            onClick = onOpenAvatarPackSheet,
+            shape = RoundedCornerShape(14.dp),
+            color = MaxSurface.copy(alpha = 0.78f),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .heightIn(min = 48.dp)
+                .testTag("avatar_pack_info_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AutoAwesome,
+                    contentDescription = stringResource(R.string.cd_avatar_pack_info),
+                    tint = MaxStatusPink,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = stringResource(R.string.btn_avatar_pack_info),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaxSecondary
+                )
+            }
         }
     }
 }

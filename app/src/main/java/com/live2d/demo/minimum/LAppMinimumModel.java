@@ -120,8 +120,14 @@ public class LAppMinimumModel extends CubismUserModel {
         if (pendingState != null) {
             applyStateReaction(pendingState);
         } else if (MaxAvatarBridge.consumeWave()) {
-            startRandomMotion(LAppDefine.MotionGroup.TAP_BODY.getId(), LAppDefine.Priority.FORCE.getPriority());
-            setExpression("F07");
+            startFirstAvailableMotion(
+                HaruAnimationProfile.INSTANCE.motionGroupsFor(HaruState.GREETING),
+                LAppDefine.Priority.FORCE.getPriority()
+            );
+            String waveExp = HaruAnimationProfile.INSTANCE.resolveExpression(HaruState.GREETING, expressions.keySet());
+            if (waveExp != null) {
+                setExpression(waveExp);
+            }
         }
 
         model.loadParameters();
@@ -146,20 +152,34 @@ public class LAppMinimumModel extends CubismUserModel {
         isUpdated(true);
     }
 
+    private int startFirstAvailableMotion(List<String> preferredGroups, int priority) {
+        if (modelSetting == null || preferredGroups == null) {
+            return -1;
+        }
+        for (String group : preferredGroups) {
+            if (modelSetting.getMotionCount(group) > 0) {
+                return startRandomMotion(group, priority);
+            }
+        }
+        return -1;
+    }
+
     private void applyStateReaction(HaruState state) {
         currentState = state;
-        String expId = HaruAnimationProfile.INSTANCE.expressionFor(state);
-        setExpression(expId);
+        String expId = HaruAnimationProfile.INSTANCE.resolveExpression(state, expressions.keySet());
+        if (expId != null) {
+            setExpression(expId);
+        }
 
+        List<String> groups = HaruAnimationProfile.INSTANCE.motionGroupsFor(state);
         if (state == HaruState.GREETING) {
             MaxAvatarBridge.consumeWave();
-            startRandomMotion(LAppDefine.MotionGroup.TAP_BODY.getId(), LAppDefine.Priority.FORCE.getPriority());
+            startFirstAvailableMotion(groups, LAppDefine.Priority.FORCE.getPriority());
         } else if (HaruAnimationProfile.INSTANCE.prefersBodyMotion(state)) {
-            startRandomMotion(LAppDefine.MotionGroup.TAP_BODY.getId(), LAppDefine.Priority.NORMAL.getPriority());
+            startFirstAvailableMotion(groups, LAppDefine.Priority.NORMAL.getPriority());
         } else if (state == HaruState.SPEAKING) {
-            // Subtle energetic body gesture when speaking starts if idle
             if (motionManager.getCurrentPriority() <= LAppDefine.Priority.IDLE.getPriority()) {
-                startRandomMotion(LAppDefine.MotionGroup.TAP_BODY.getId(), LAppDefine.Priority.NORMAL.getPriority());
+                startFirstAvailableMotion(groups, LAppDefine.Priority.NORMAL.getPriority());
             }
         } else if (state == HaruState.IDLE) {
             if (motionManager.getCurrentPriority() < LAppDefine.Priority.FORCE.getPriority()) {
@@ -396,8 +416,10 @@ public class LAppMinimumModel extends CubismUserModel {
                 }
             }
             updateScheduler.addUpdatableList(new CubismExpressionUpdater(expressionManager));
-            // Start with natural warm smile F01
-            setExpression("F01");
+            String initialExp = HaruAnimationProfile.INSTANCE.resolveExpression(HaruState.IDLE, expressions.keySet());
+            if (initialExp != null) {
+                setExpression(initialExp);
+            }
         }
 
         // Pose (.pose3.json)

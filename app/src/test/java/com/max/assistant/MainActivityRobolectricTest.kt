@@ -35,6 +35,8 @@ class MainActivityRobolectricTest {
                 conversationOn = false,
                 showDeviceControls = false,
                 showInstalledApps = false,
+                showAvatarPackSheet = false,
+                previewNewCharacter = false,
                 installedApps = emptyList(),
                 installedAppsQuery = "",
                 pendingContacts = emptyList(),
@@ -57,6 +59,7 @@ class MainActivityRobolectricTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("avatar_stage").assertIsDisplayed()
+        composeRule.onNodeWithTag("max_fullbody_artwork_stage").assertIsDisplayed()
         composeRule.onNodeWithTag("status_badge").assertIsDisplayed()
         composeRule.onNodeWithTag("listen_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("language_button").performScrollTo().assertIsDisplayed()
@@ -178,5 +181,32 @@ class MainActivityRobolectricTest {
         composeRule.onNodeWithTag("installed_apps_close_button").performClick()
         composeRule.waitForIdle()
         assertFalse(MaxController.uiState.value.showInstalledApps)
+    }
+
+    @Test
+    fun `MaxScreen opens AvatarPackSheet displaying original character artwork and toggles preview mode`() {
+        MaxController.init(composeRule.activity)
+        composeRule.setContent {
+            MaxTheme {
+                MaxScreen(useLive2D = false)
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("avatar_pack_info_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("avatar_pack_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("avatar_preview_mode_switch").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("avatar_concept_portrait_image").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("avatar_concept_sheet_image").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("avatar_preview_mode_switch").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(MaxController.uiState.value.previewNewCharacter)
+
+        composeRule.onNodeWithTag("avatar_pack_close_button").performClick()
+        composeRule.waitForIdle()
+        assertFalse(MaxController.uiState.value.showAvatarPackSheet)
     }
 }

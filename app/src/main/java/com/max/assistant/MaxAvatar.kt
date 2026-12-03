@@ -1,30 +1,37 @@
 package com.max.assistant
 
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.translate
-import com.max.assistant.ui.theme.MaxCyanIris
-import com.max.assistant.ui.theme.MaxPrimary
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 
 /**
- * Fallback anime-style girl drawn in Canvas: blinks, sways, expresses all HaruState moods,
- * opens mouth smoothly while speaking, and waves on greetings.
+ * Displays MAX's high-resolution transparent full-body anime game character illustration
+ * when Compose preview/fallback mode is active.
+ *
+ * Clearly serves as an ambient-animated 2D illustration preview (breathing float, state lighting,
+ * and TTS voice-amplitude aura) rather than a rigged Cubism .moc3 Live2D mesh.
  */
 @Composable
 fun MaxAvatar(
@@ -32,165 +39,94 @@ fun MaxAvatar(
     waving: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val inf = rememberInfiniteTransition(label = "avatar")
-    val blink by inf.animateFloat(
-        1f, 1f,
-        infiniteRepeatable(keyframes {
-            durationMillis = 3500
-            1f at 0; 1f at 3250; 0.05f at 3375; 1f at 3500
-        }),
-        label = "blink"
+    val inf = rememberInfiniteTransition(label = "max_anime_character_stage")
+    val breathFloat by inf.animateFloat(
+        initialValue = -3f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "breath_float"
     )
-    val mouthPulse by inf.animateFloat(
-        0.15f, 1f,
-        infiniteRepeatable(tween(160, easing = LinearEasing), RepeatMode.Reverse),
-        label = "mouth"
-    )
-    val sway by inf.animateFloat(
-        -5f, 5f,
-        infiniteRepeatable(tween(1800), RepeatMode.Reverse),
-        label = "sway"
-    )
-    val wave by inf.animateFloat(
-        -25f, 25f,
-        infiniteRepeatable(tween(280), RepeatMode.Reverse),
-        label = "wave"
+    val auraPulse by inf.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "aura_pulse"
     )
 
-    val hair = Color(0xFF3B2A6B)
-    val skin = Color(0xFFFFE0CC)
-    val dress = MaxPrimary
-    val iris = MaxCyanIris
-    val isWaving = waving || haruState == HaruState.GREETING
+    val liveAmp = if (haruState == HaruState.SPEAKING) {
+        MaxAvatarBridge.getCurrentMouthValue().coerceIn(0f, 1f)
+    } else {
+        0f
+    }
 
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val cx = w / 2f
-        translate(top = sway) {
-            // back hair
-            drawRoundRect(
-                hair,
-                Offset(cx - w * 0.36f, h * 0.10f),
-                Size(w * 0.72f, h * 0.58f),
-                CornerRadius(w * 0.3f)
-            )
-            // body
-            drawRoundRect(
-                dress,
-                Offset(cx - w * 0.22f, h * 0.66f),
-                Size(w * 0.44f, h * 0.34f),
-                CornerRadius(w * 0.1f)
-            )
-            // waving arm
-            if (isWaving) {
-                rotate(wave, pivot = Offset(cx + w * 0.22f, h * 0.72f)) {
-                    drawLine(
-                        skin,
-                        Offset(cx + w * 0.22f, h * 0.72f),
-                        Offset(cx + w * 0.36f, h * 0.52f),
-                        w * 0.05f,
-                        StrokeCap.Round
+    val auraColor = when {
+        waving || haruState == HaruState.GREETING || haruState == HaruState.HAPPY ->
+            Color(0xFFE8BE5A) // Warm matte gold
+        haruState == HaruState.LISTENING ->
+            Color(0xFF4CD6FF) // Crisp cyan listening ring
+        haruState == HaruState.SPEAKING ->
+            Color(0xFFD9264E) // Luminous crimson voice pulse
+        haruState == HaruState.THINKING ->
+            Color(0xFF8C5EFF) // Royal violet glow
+        haruState == HaruState.SAD || haruState == HaruState.ERROR ->
+            Color(0xFF6B6580)
+        else ->
+            Color(0xFF6E44CC)
+    }
+    val auraAlpha = (0.28f * auraPulse) + (liveAmp * 0.25f)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF140F26),
+                        Color(0xFF1E163A),
+                        Color(0xFF110D1F)
                     )
-                    drawCircle(skin, w * 0.045f, Offset(cx + w * 0.36f, h * 0.50f))
-                }
-            } else {
-                drawLine(
-                    skin,
-                    Offset(cx + w * 0.22f, h * 0.72f),
-                    Offset(cx + w * 0.27f, h * 0.90f),
-                    w * 0.05f,
-                    StrokeCap.Round
                 )
-            }
-            // face
-            drawOval(skin, Offset(cx - w * 0.26f, h * 0.16f), Size(w * 0.52f, h * 0.50f))
-            // bangs
-            drawArc(
-                hair,
-                180f,
-                180f,
-                true,
-                Offset(cx - w * 0.28f, h * 0.12f),
-                Size(w * 0.56f, h * 0.30f)
             )
-            // eyes
-            val ey = h * 0.42f
-            val ew = w * 0.13f
-            val eh = when (haruState) {
-                HaruState.HAPPY -> h * 0.025f
-                HaruState.LISTENING -> h * 0.115f * blink
-                else -> h * 0.10f * blink
-            }
-            val lookX = if (haruState == HaruState.THINKING) w * 0.015f else 0f
-            val lookY = when (haruState) {
-                HaruState.THINKING -> -h * 0.012f
-                HaruState.SAD, HaruState.ERROR -> h * 0.01f
-                else -> 0f
-            }
-            for (side in listOf(-1f, 1f)) {
-                val ex = cx + side * w * 0.12f
-                if (haruState == HaruState.HAPPY) {
-                    drawArc(
-                        hair,
-                        180f,
-                        180f,
-                        false,
-                        Offset(ex - ew / 2, ey - h * 0.02f),
-                        Size(ew, h * 0.05f),
-                        style = Stroke(w * 0.012f, cap = StrokeCap.Round)
-                    )
-                } else {
-                    drawOval(Color.White, Offset(ex - ew / 2, ey - eh / 2), Size(ew, eh))
-                    drawOval(iris, Offset(ex - ew * 0.3f + lookX, ey - eh / 2 + lookY), Size(ew * 0.6f, eh))
-                    drawCircle(
-                        Color.White,
-                        w * 0.01f * blink,
-                        Offset(ex - ew * 0.1f + lookX, ey - eh * 0.2f + lookY)
-                    )
-                }
+            .drawBehind {
+                val center = Offset(size.width * 0.5f, size.height * 0.44f)
+                val radius = size.minDimension * (0.48f + liveAmp * 0.08f)
                 drawCircle(
-                    Color(0x55FF6B8B),
-                    w * 0.035f,
-                    Offset(ex + side * w * 0.03f, ey + h * 0.06f)
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            auraColor.copy(alpha = auraAlpha.coerceIn(0.15f, 0.65f)),
+                            auraColor.copy(alpha = 0.08f),
+                            Color.Transparent
+                        ),
+                        center = center,
+                        radius = radius
+                    ),
+                    radius = radius,
+                    center = center
                 )
             }
-            // mouth
-            val my = h * 0.55f
-            when (haruState) {
-                HaruState.SPEAKING -> {
-                    val liveAmp = MaxAvatarBridge.getCurrentMouthValue()
-                    val open = if (liveAmp > 0.05f) liveAmp else mouthPulse
-                    val mh = h * 0.05f * open
-                    drawOval(
-                        Color(0xFFB8334D),
-                        Offset(cx - w * 0.035f, my - mh / 2),
-                        Size(w * 0.07f, mh)
-                    )
+            .testTag("max_fullbody_artwork_stage"),
+        contentAlignment = Alignment.Center
+    ) {
+        val lift = if (waving || haruState == HaruState.GREETING) -6f else 0f
+        Image(
+            painter = painterResource(id = R.drawable.img_max_girl_fullbody),
+            contentDescription = stringResource(R.string.cd_avatar_concept_portrait),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .graphicsLayer {
+                    translationY = breathFloat + lift
+                    val subtleScale = 1f + (liveAmp * 0.012f)
+                    scaleX = subtleScale
+                    scaleY = subtleScale
                 }
-                HaruState.SAD, HaruState.ERROR -> {
-                    drawArc(
-                        Color(0xFFB8334D),
-                        200f,
-                        140f,
-                        false,
-                        Offset(cx - w * 0.04f, my),
-                        Size(w * 0.08f, h * 0.03f),
-                        style = Stroke(w * 0.008f, cap = StrokeCap.Round)
-                    )
-                }
-                else -> {
-                    drawArc(
-                        Color(0xFFB8334D),
-                        20f,
-                        140f,
-                        false,
-                        Offset(cx - w * 0.04f, my - h * 0.015f),
-                        Size(w * 0.08f, h * 0.03f),
-                        style = Stroke(w * 0.008f, cap = StrokeCap.Round)
-                    )
-                }
-            }
-        }
+        )
     }
 }
