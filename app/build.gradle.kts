@@ -63,14 +63,9 @@ android {
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("debug")
-            val debugAppCheckToken = (System.getenv("APP_CHECK_DEBUG_TOKEN")
-                ?: project.findProperty("APP_CHECK_DEBUG_TOKEN")?.toString())
-                ?.trim()
-                .orEmpty()
-            val escapedDebugToken = debugAppCheckToken
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-            buildConfigField("String", "APP_CHECK_DEBUG_TOKEN", "\"$escapedDebugToken\"")
+            // Never embed debug tokens inside APK bytecode; local developers use the per-device
+            // UUID or adb launch intent extra FIREBASE_APPCHECK_DEBUG_TOKEN.
+            buildConfigField("String", "APP_CHECK_DEBUG_TOKEN", "\"\"")
         }
         release {
             isMinifyEnabled = false

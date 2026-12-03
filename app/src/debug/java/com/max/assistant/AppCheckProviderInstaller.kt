@@ -1,8 +1,30 @@
 package com.max.assistant
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.PersistableBundle
 import android.util.Log
+import android.widget.Toast
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
@@ -72,4 +94,54 @@ internal fun readVariantDebugSecret(context: Context): String? {
         Context.MODE_PRIVATE
     )
     return prefs.getString(DEBUG_SECRET_KEY, null)?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+/**
+ * Developer-only helper UI for copying a local Debug Token in Debug builds.
+ * Replaced by a no-op stub in src/release.
+ */
+@Composable
+internal fun VariantAppCheckDebugButton(tag: String) {
+    val ctx = LocalContext.current
+    OutlinedButton(
+        onClick = { copyAppCheckDebugTokenToClipboard(ctx) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag(tag)
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.ContentCopy,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(stringResource(R.string.btn_copy_debug_token), maxLines = 1)
+    }
+}
+
+private fun copyAppCheckDebugTokenToClipboard(ctx: Context) {
+    val token = getLocalDebugTokenForSetup(ctx)
+    if (!token.isNullOrBlank()) {
+        val cm = ctx.getSystemService(ClipboardManager::class.java)
+        val clip = ClipData.newPlainText("Firebase App Check Debug Token", token).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+        }
+        cm?.setPrimaryClip(clip)
+        Toast.makeText(
+            ctx,
+            ctx.getString(R.string.msg_debug_token_copied),
+            Toast.LENGTH_LONG
+        ).show()
+    } else {
+        Toast.makeText(
+            ctx,
+            ctx.getString(R.string.msg_debug_token_unavailable),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
 }

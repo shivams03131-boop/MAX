@@ -3,6 +3,7 @@ package com.max.assistant
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import androidx.compose.runtime.Composable
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 
@@ -23,3 +24,7 @@ internal fun installAppCheckProvider(context: Context, intent: Intent?): Boolean
 
 /** Release builds never have a debug secret. */
 internal fun readVariantDebugSecret(context: Context): String? = null
+
+/** Release builds never expose or display debug token setup UI. */
+@Composable
+internal fun VariantAppCheckDebugButton(tag: String) = Unit

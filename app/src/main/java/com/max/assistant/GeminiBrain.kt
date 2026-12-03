@@ -405,7 +405,11 @@ class GeminiBrain(
                         if (lastKind == ErrorKind.APP_CHECK) {
                             Log.e(
                                 TAG,
-                                "Firebase App Check rejected request (403). Verify active App Check provider & registered debug token or Play Integrity SHA-256 in Firebase Console."
+                                if (BuildConfig.DEBUG) {
+                                    "Firebase App Check rejected request (403). Verify active Debug App Check provider and registered debug token in Firebase Console."
+                                } else {
+                                    "Firebase App Check rejected request (403). Verify Google Play Integrity configuration and Play App Signing SHA-256 in Firebase Console."
+                                }
                             )
                         }
                         if (!isRetryableSameModel(lastKind)) {

@@ -95,8 +95,6 @@ jobs:
           if-no-files-found: ignore
 
       - name: Build Debug APK
-        env:
-          APP_CHECK_DEBUG_TOKEN: ${{ secrets.APP_CHECK_DEBUG_TOKEN }}
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
       - name: Upload Debug APK Artifact
