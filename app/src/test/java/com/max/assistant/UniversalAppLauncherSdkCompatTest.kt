@@ -84,7 +84,8 @@ class UniversalAppLauncherSdkCompatTest {
 
     @Test
     fun `version-gated system APIs do not crash on minimum SDK 26 or newer SDKs`() {
-        // TelecomManager.endCall() is API 28+; must return false safely without NoSuchMethodError on API 26
+        // TelecomManager.acceptRingingCall() (API 26+) and endCall() (API 28+) must return false safely without crashing when permission is denied
+        assertFalse(PhoneActions.answerCall(ctx))
         assertFalse(PhoneActions.endCall(ctx))
 
         // CATEGORY_APP_FILES is API 29+; asking for Files on API 26 must degrade cleanly without crashing

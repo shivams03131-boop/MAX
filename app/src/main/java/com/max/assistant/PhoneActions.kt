@@ -403,6 +403,14 @@ object PhoneActions {
         }
     }
 
+    /**
+     * Answers a ringing call across Android 8-16 (API 26-36) when the user grants
+     * [Manifest.permission.ANSWER_PHONE_CALLS]. `TelecomManager.acceptRingingCall()` was
+     * deprecated in API 31 in favor of `InCallService.Call.answer()`, which requires holding
+     * the default Phone/Dialer role; keeping `acceptRingingCall()` preserves call-answering
+     * compatibility for a non-dialer assistant app.
+     */
+    @Suppress("DEPRECATION")
     @SuppressLint("MissingPermission")
     fun answerCall(ctx: Context): Boolean {
         if (!granted(ctx, Manifest.permission.ANSWER_PHONE_CALLS)) return false
