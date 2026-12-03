@@ -479,28 +479,44 @@ object MaxController {
         _uiState.update { it.copy(pendingCall = null) }
         if (!ready) return
         val isHindi = speech.isHindiSelected()
-        val launched = PhoneActions.executeConfirmedCall(
-            ctx = app,
-            number = pending.number,
-            preferDirectCall = useDirectCall
-        )
-        if (launched) {
-            postSpeechEmotion = HaruState.HAPPY
-            say(
-                if (useDirectCall && PhoneActions.hasCallPhonePermission(app)) {
-                    if (isHindi) "${pending.displayName} को कॉल लगा रही हूँ।"
-                    else "Calling ${pending.displayName}."
-                } else {
-                    if (isHindi) "${pending.displayName} के लिए डायलर खोल रही हूँ।"
-                    else "Opening dialer for ${pending.displayName}."
-                }
+        when (
+            val callRes = PhoneActions.executeConfirmedCallDetailed(
+                ctx = app,
+                number = pending.number,
+                preferDirectCall = useDirectCall,
+                isHindi = isHindi
             )
-        } else {
-            postSpeechEmotion = HaruState.SAD
-            say(
-                if (isHindi) "डायलर या कॉल शुरू नहीं हो सका। कृपया अनुमति जांचें।"
-                else "I couldn't open the dialer or place the call. Please check permissions."
-            )
+        ) {
+            PhoneActions.LaunchAttemptResult.Launched -> {
+                postSpeechEmotion = HaruState.HAPPY
+                say(
+                    if (useDirectCall && PhoneActions.hasCallPhonePermission(app)) {
+                        if (isHindi) "${pending.displayName} को कॉल लगा रही हूँ।"
+                        else "Calling ${pending.displayName}."
+                    } else {
+                        if (isHindi) "${pending.displayName} के लिए डायलर खोल रही हूँ।"
+                        else "Opening dialer for ${pending.displayName}."
+                    }
+                )
+            }
+            is PhoneActions.LaunchAttemptResult.BlockedInBackground -> {
+                postSpeechEmotion = HaruState.SAD
+                say(
+                    BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                        appLabel = callRes.label,
+                        notificationPosted = callRes.notificationPosted,
+                        isLockScreen = callRes.isLockScreen,
+                        isHindi = isHindi
+                    )
+                )
+            }
+            PhoneActions.LaunchAttemptResult.Failed -> {
+                postSpeechEmotion = HaruState.SAD
+                say(
+                    if (isHindi) "डायलर या कॉल शुरू नहीं हो सका। कृपया अनुमति जांचें।"
+                    else "I couldn't open the dialer or place the call. Please check permissions."
+                )
+            }
         }
     }
 
@@ -602,11 +618,22 @@ object MaxController {
         if (!ready) return
         if (UniversalAppLauncher.shouldBlockDuplicateLaunch(choice.packageName)) return
         val isHindi = speech.isHindiSelected()
-        when (val outcome = UniversalAppLauncher.launchChoice(app, choice)) {
+        when (val outcome = UniversalAppLauncher.launchChoice(app, choice, isHindi)) {
             is UniversalAppLauncher.LaunchOutcome.Launched -> {
                 UniversalAppLauncher.recordAppLaunch(outcome.packageName)
                 postSpeechEmotion = HaruState.HAPPY
                 say(if (isHindi) "${outcome.appLabel} खोल रही हूँ।" else "Opening ${outcome.appLabel}.")
+            }
+            is UniversalAppLauncher.LaunchOutcome.BlockedByBackgroundRestriction -> {
+                postSpeechEmotion = HaruState.SAD
+                say(
+                    BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                        appLabel = outcome.appLabel,
+                        notificationPosted = outcome.notificationPosted,
+                        isLockScreen = outcome.isLockScreen,
+                        isHindi = isHindi
+                    )
+                )
             }
             is UniversalAppLauncher.LaunchOutcome.Disabled -> {
                 postSpeechEmotion = HaruState.SAD
@@ -805,11 +832,22 @@ object MaxController {
         if (UniversalAppLauncher.shouldBlockDuplicateLaunch(appInfo.packageName)) return
         _uiState.update { it.copy(showInstalledApps = false, installedAppsQuery = "") }
         val isHindi = speech.isHindiSelected()
-        when (val outcome = UniversalAppLauncher.launchInstalledApp(app, appInfo)) {
+        when (val outcome = UniversalAppLauncher.launchInstalledApp(app, appInfo, isHindi)) {
             is UniversalAppLauncher.LaunchOutcome.Launched -> {
                 UniversalAppLauncher.recordAppLaunch(outcome.packageName)
                 postSpeechEmotion = HaruState.HAPPY
                 say(if (isHindi) "${outcome.appLabel} खोल रही हूँ।" else "Opening ${outcome.appLabel}.")
+            }
+            is UniversalAppLauncher.LaunchOutcome.BlockedByBackgroundRestriction -> {
+                postSpeechEmotion = HaruState.SAD
+                say(
+                    BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                        appLabel = outcome.appLabel,
+                        notificationPosted = outcome.notificationPosted,
+                        isLockScreen = outcome.isLockScreen,
+                        isHindi = isHindi
+                    )
+                )
             }
             is UniversalAppLauncher.LaunchOutcome.Disabled -> {
                 postSpeechEmotion = HaruState.SAD
@@ -1148,6 +1186,11 @@ object MaxController {
                     )
                 }
                 postSpeechEmotion = HaruState.HAPPY
+                say(outcome.reply)
+            }
+            is CommandRouter.CommandOutcome.BackgroundLaunchBlocked -> {
+                lastCommandFailed = true
+                postSpeechEmotion = HaruState.SAD
                 say(outcome.reply)
             }
             is CommandRouter.CommandOutcome.NeedsCallConfirmation -> {

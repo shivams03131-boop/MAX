@@ -381,12 +381,25 @@ object DeviceCommandParser {
         ctx: Context,
         target: DeviceControlManager.SettingsTarget,
         okReply: String,
-        failReply: String
+        failReply: String,
+        isHindi: Boolean = okReply.any { it in '\u0900'..'\u097F' }
     ): CommandRouter.CommandOutcome {
-        return if (DeviceControlManager.openSettingsTarget(ctx, target)) {
-            CommandRouter.CommandOutcome.Handled(okReply, HaruState.HAPPY)
-        } else {
-            CommandRouter.CommandOutcome.Handled(failReply, HaruState.SAD)
+        return when (val res = DeviceControlManager.openSettingsTargetDetailed(ctx, target, "${target.name} Settings", isHindi)) {
+            PhoneActions.LaunchAttemptResult.Launched -> CommandRouter.CommandOutcome.Handled(okReply, HaruState.HAPPY)
+            is PhoneActions.LaunchAttemptResult.BlockedInBackground -> CommandRouter.CommandOutcome.BackgroundLaunchBlocked(
+                appLabel = res.label,
+                packageName = "settings",
+                notificationPosted = res.notificationPosted,
+                isLockScreen = res.isLockScreen,
+                reasonDetail = res.reasonDetail,
+                reply = BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                    appLabel = res.label,
+                    notificationPosted = res.notificationPosted,
+                    isLockScreen = res.isLockScreen,
+                    isHindi = isHindi
+                )
+            )
+            PhoneActions.LaunchAttemptResult.Failed -> CommandRouter.CommandOutcome.Handled(failReply, HaruState.SAD)
         }
     }
 
@@ -396,10 +409,22 @@ object DeviceCommandParser {
         guidanceReply: String,
         isHindi: Boolean
     ): CommandRouter.CommandOutcome {
-        return if (DeviceControlManager.openSettingsTarget(ctx, target)) {
-            CommandRouter.CommandOutcome.Handled(guidanceReply, HaruState.IDLE)
-        } else {
-            CommandRouter.CommandOutcome.Handled(
+        return when (val res = DeviceControlManager.openSettingsTargetDetailed(ctx, target, "${target.name} Settings", isHindi)) {
+            PhoneActions.LaunchAttemptResult.Launched -> CommandRouter.CommandOutcome.Handled(guidanceReply, HaruState.IDLE)
+            is PhoneActions.LaunchAttemptResult.BlockedInBackground -> CommandRouter.CommandOutcome.BackgroundLaunchBlocked(
+                appLabel = res.label,
+                packageName = "settings",
+                notificationPosted = res.notificationPosted,
+                isLockScreen = res.isLockScreen,
+                reasonDetail = res.reasonDetail,
+                reply = BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                    appLabel = res.label,
+                    notificationPosted = res.notificationPosted,
+                    isLockScreen = res.isLockScreen,
+                    isHindi = isHindi
+                )
+            )
+            PhoneActions.LaunchAttemptResult.Failed -> CommandRouter.CommandOutcome.Handled(
                 if (isHindi) "सिस्टम सेटिंग्स नहीं खुल पाई।" else "Couldn't open system settings.",
                 HaruState.SAD
             )

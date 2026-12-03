@@ -1,0 +1,298 @@
+package com.max.assistant
+
+import android.Manifest
+import android.app.Activity
+import android.app.ActivityManager
+import android.app.Application
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
+import androidx.core.content.ContextCompat
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Tracks foreground Activity visibility, lockscreen state, and enforces Android 10–16
+ * Background Activity Launch (BAL) rules honestly without using accessibility or overlay bypasses.
+ */
+object BackgroundLaunchPolicy {
+
+    private const val TAG = "BackgroundLaunchPolicy"
+    const val LAUNCH_CHANNEL_ID = "max_launch_actions"
+    private const val NOTIFICATION_ID_LAUNCH_BASE = 2000
+
+    sealed interface LaunchEligibility {
+        data class Allowed(val inForeground: Boolean, val reason: String) : LaunchEligibility
+        data class BlockedByLockScreen(val reasonHi: String, val reasonEn: String) : LaunchEligibility
+        data class BlockedByBackgroundRestriction(
+            val sdkInt: Int,
+            val reasonHi: String,
+            val reasonEn: String
+        ) : LaunchEligibility
+    }
+
+    data class NotificationFallbackResult(
+        val posted: Boolean,
+        val notificationsAllowed: Boolean
+    )
+
+    private val installed = AtomicBoolean(false)
+    private val hasObservedActivity = AtomicBoolean(false)
+    private val startedActivityCount = AtomicInteger(0)
+    private val resumedActivityCount = AtomicInteger(0)
+
+    @Volatile
+    internal var overrideForegroundForTesting: Boolean? = null
+
+    @Volatile
+    internal var overrideSdkIntForTesting: Int? = null
+
+    private val lifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+            hasObservedActivity.set(true)
+        }
+
+        override fun onActivityStarted(activity: Activity) {
+            hasObservedActivity.set(true)
+            startedActivityCount.incrementAndGet()
+        }
+
+        override fun onActivityResumed(activity: Activity) {
+            hasObservedActivity.set(true)
+            resumedActivityCount.incrementAndGet()
+        }
+
+        override fun onActivityPaused(activity: Activity) {
+            resumedActivityCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+        }
+
+        override fun onActivityStopped(activity: Activity) {
+            startedActivityCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+        }
+
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+        override fun onActivityDestroyed(activity: Activity) {}
+    }
+
+    fun install(application: Application) {
+        if (installed.compareAndSet(false, true)) {
+            application.registerActivityLifecycleCallbacks(lifecycleCallbacks)
+        }
+    }
+
+    internal fun resetForTesting() {
+        overrideForegroundForTesting = null
+        overrideSdkIntForTesting = null
+        hasObservedActivity.set(false)
+        startedActivityCount.set(0)
+        resumedActivityCount.set(0)
+    }
+
+    fun isDeviceLocked(ctx: Context): Boolean {
+        return try {
+            val km = ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
+            km.isKeyguardLocked
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isAppInForeground(ctx: Context): Boolean {
+        overrideForegroundForTesting?.let { return it }
+
+        if (resumedActivityCount.get() > 0 || startedActivityCount.get() > 0) {
+            return true
+        }
+        // Explicitly stopped/backgrounded Activity after at least one Activity ran -> background
+        if (hasObservedActivity.get()) {
+            return false
+        }
+        // Background voice service running with no visible Activity -> definitely background
+        if (ListenService.isServiceRunning() || ctx is Service) {
+            return false
+        }
+        // On a real device, inspect process importance before assuming foreground
+        if (ctx !is Activity && !isRobolectricRuntime()) {
+            val info = ActivityManager.RunningAppProcessInfo()
+            try {
+                ActivityManager.getMyMemoryState(info)
+                if (info.importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
+                    return false
+                }
+            } catch (_: Exception) {
+            }
+        }
+        // Unit test calling directly with ApplicationContext when neither Activity nor ListenService exists
+        return true
+    }
+
+    fun evaluateLaunchEligibility(
+        ctx: Context,
+        sdkInt: Int = overrideSdkIntForTesting ?: Build.VERSION.SDK_INT
+    ): LaunchEligibility {
+        if (isDeviceLocked(ctx)) {
+            return LaunchEligibility.BlockedByLockScreen(
+                reasonHi = "फोन की स्क्रीन लॉक है, इसलिए बैकग्राउंड से बाहरी ऐप सीधे नहीं खोला जा सकता।",
+                reasonEn = "The device screen is locked, so external apps cannot be opened directly."
+            )
+        }
+
+        val inForeground = isAppInForeground(ctx)
+        if (inForeground) {
+            return LaunchEligibility.Allowed(
+                inForeground = true,
+                reason = "MAX foreground Activity is visible"
+            )
+        }
+
+        if (sdkInt >= Build.VERSION_CODES.Q) {
+            val androidVersion = androidVersionLabel(sdkInt)
+            return LaunchEligibility.BlockedByBackgroundRestriction(
+                sdkInt = sdkInt,
+                reasonHi = "$androidVersion (API $sdkInt) बैकग्राउंड एक्टिविटी लॉन्च (BAL) प्रतिबंध के कारण बैकग्राउंड सर्विस से दूसरा ऐप सीधे खोलना सिस्टम द्वारा ब्लॉक है।",
+                reasonEn = "$androidVersion (API $sdkInt) Background Activity Launch restrictions block starting external apps directly from a background service."
+            )
+        }
+
+        return LaunchEligibility.Allowed(
+            inForeground = false,
+            reason = "Android ${androidVersionLabel(sdkInt)} permits background activity launch prior to Android 10"
+        )
+    }
+
+    fun areNotificationsEnabled(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
+        }
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return false
+        return nm.areNotificationsEnabled()
+    }
+
+    fun postLaunchActionNotification(
+        ctx: Context,
+        appLabel: String,
+        packageName: String,
+        launchIntent: Intent,
+        isHindi: Boolean = true,
+        isLockScreen: Boolean = false
+    ): NotificationFallbackResult {
+        if (!areNotificationsEnabled(ctx)) {
+            Log.w(TAG, "Notifications disabled; cannot post tap-to-open fallback notification for $appLabel")
+            return NotificationFallbackResult(posted = false, notificationsAllowed = false)
+        }
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+            ?: return NotificationFallbackResult(posted = false, notificationsAllowed = false)
+
+        nm.createNotificationChannel(
+            NotificationChannel(
+                LAUNCH_CHANNEL_ID,
+                ctx.getString(R.string.launch_channel_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = ctx.getString(R.string.launch_channel_desc)
+                setShowBadge(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+        )
+
+        val safeIntent = Intent(launchIntent).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        val reqCode = 2000 + ((packageName.ifBlank { appLabel }.hashCode()) and 0x0FFF)
+        val pendingIntent = PendingIntent.getActivity(
+            ctx,
+            reqCode,
+            safeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = if (isHindi) "$appLabel खोलें" else "Open $appLabel"
+        val body = when {
+            isLockScreen && isHindi ->
+                "स्क्रीन लॉक होने से $appLabel सीधे नहीं खुला — अनलॉक करके खोलने के लिए यहाँ टैप करें।"
+            isLockScreen ->
+                "$appLabel could not open while locked — unlock and tap here to open."
+            isHindi ->
+                "Android बैकग्राउंड नियम के कारण सीधे नहीं खुल सका — $appLabel खोलने के लिए टैप करें।"
+            else ->
+                "Blocked from background launch by Android — tap here to open $appLabel."
+        }
+        val actionTitle = if (isHindi) "$appLabel खोलें" else "Open $appLabel"
+
+        val openAction = Notification.Action.Builder(
+            null,
+            actionTitle,
+            pendingIntent
+        ).build()
+
+        val notification = Notification.Builder(ctx, LAUNCH_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentIntent(pendingIntent)
+            .addAction(openAction)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_RECOMMENDATION)
+            .build()
+
+        val notifId = NOTIFICATION_ID_LAUNCH_BASE + ((packageName.ifBlank { appLabel }.hashCode()) and 0xFF)
+        nm.notify(notifId, notification)
+        return NotificationFallbackResult(posted = true, notificationsAllowed = true)
+    }
+
+    fun formatBlockedLaunchMessage(
+        appLabel: String,
+        notificationPosted: Boolean,
+        isLockScreen: Boolean,
+        isHindi: Boolean
+    ): String {
+        return when {
+            isLockScreen && notificationPosted && isHindi ->
+                "फोन की स्क्रीन लॉक है, इसलिए $appLabel सीधे नहीं खोला जा सकता। मैंने '$appLabel खोलें' नोटिफिकेशन भेज दिया है — फोन अनलॉक करके उस पर टैप करें।"
+            isLockScreen && notificationPosted ->
+                "The phone screen is locked, so I can't open $appLabel directly. I posted an 'Open $appLabel' notification — unlock and tap it to open."
+            isLockScreen && isHindi ->
+                "फोन की स्क्रीन लॉक है, इसलिए $appLabel सीधे नहीं खोला जा सकता। कृपया पहले फोन अनलॉक करें।"
+            isLockScreen ->
+                "The phone screen is locked, so $appLabel cannot be opened. Please unlock your phone first."
+            notificationPosted && isHindi ->
+                "Android बैकग्राउंड प्रतिबंध के कारण बैकग्राउंड से $appLabel सीधे नहीं खुल सका। मैंने नोटिफिकेशन में '$appLabel खोलें' बटन भेज दिया है — खोलने के लिए उस पर टैप करें।"
+            notificationPosted ->
+                "Android's background launch restriction blocked opening $appLabel directly. I posted an 'Open $appLabel' notification — tap it to open."
+            isHindi ->
+                "Android बैकग्राउंड प्रतिबंध के कारण बैकग्राउंड से $appLabel सीधे नहीं खुल सका और नोटिफिकेशन अनुमति बंद है। खोलने के लिए MAX ऐप खोलें या नोटिफिकेशन अनुमति दें।"
+            else ->
+                "Android's background launch restriction blocked opening $appLabel directly, and notifications are disabled. Open MAX or enable notifications to launch it."
+        }
+    }
+
+    internal fun androidVersionLabel(sdkInt: Int): String = when {
+        sdkInt >= 36 -> "Android 16"
+        sdkInt == 35 -> "Android 15"
+        sdkInt == 34 -> "Android 14"
+        sdkInt == 33 -> "Android 13"
+        sdkInt == 32 -> "Android 12L"
+        sdkInt == 31 -> "Android 12"
+        sdkInt == 30 -> "Android 11"
+        sdkInt == 29 -> "Android 10"
+        sdkInt == 28 -> "Android 9"
+        else -> "Android 8"
+    }
+
+    private fun isRobolectricRuntime(): Boolean =
+        Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+}

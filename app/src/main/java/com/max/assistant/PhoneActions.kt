@@ -53,47 +53,140 @@ object PhoneActions {
     fun hasContactsPermission(ctx: Context): Boolean =
         granted(ctx, Manifest.permission.READ_CONTACTS)
 
-    /** Android blocks background activity starts; an enabled Accessibility service is allowed to start them. */
-    private fun launch(ctx: Context, i: Intent): Boolean {
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val acc = MaxAccessibilityService.instance
-        if (acc != null) {
-            try {
-                acc.startActivity(i)
-                return true
-            } catch (_: Exception) {
+    sealed interface LaunchAttemptResult {
+        data object Launched : LaunchAttemptResult
+        data class BlockedInBackground(
+            val label: String,
+            val notificationPosted: Boolean,
+            val isLockScreen: Boolean,
+            val reasonDetail: String
+        ) : LaunchAttemptResult
+        data object Failed : LaunchAttemptResult
+    }
+
+    private fun launchWithOutcome(
+        ctx: Context,
+        label: String,
+        packageHint: String,
+        intent: Intent,
+        isHindi: Boolean = true
+    ): LaunchAttemptResult {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return when (val eligibility = BackgroundLaunchPolicy.evaluateLaunchEligibility(ctx)) {
+            is BackgroundLaunchPolicy.LaunchEligibility.BlockedByLockScreen -> {
+                val fallback = BackgroundLaunchPolicy.postLaunchActionNotification(
+                    ctx = ctx,
+                    appLabel = label,
+                    packageName = packageHint,
+                    launchIntent = intent,
+                    isHindi = isHindi,
+                    isLockScreen = true
+                )
+                LaunchAttemptResult.BlockedInBackground(
+                    label = label,
+                    notificationPosted = fallback.posted,
+                    isLockScreen = true,
+                    reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
+                )
             }
-        }
-        return try {
-            ctx.startActivity(i)
-            true
-        } catch (_: Exception) {
-            false
+            is BackgroundLaunchPolicy.LaunchEligibility.BlockedByBackgroundRestriction -> {
+                val fallback = BackgroundLaunchPolicy.postLaunchActionNotification(
+                    ctx = ctx,
+                    appLabel = label,
+                    packageName = packageHint,
+                    launchIntent = intent,
+                    isHindi = isHindi,
+                    isLockScreen = false
+                )
+                LaunchAttemptResult.BlockedInBackground(
+                    label = label,
+                    notificationPosted = fallback.posted,
+                    isLockScreen = false,
+                    reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
+                )
+            }
+            is BackgroundLaunchPolicy.LaunchEligibility.Allowed -> {
+                try {
+                    ctx.startActivity(intent)
+                    LaunchAttemptResult.Launched
+                } catch (_: Exception) {
+                    LaunchAttemptResult.Failed
+                }
+            }
         }
     }
 
     fun openApp(ctx: Context, spoken: String): Boolean =
         openAppDetailed(ctx, spoken) is UniversalAppLauncher.LaunchOutcome.Launched
 
-    fun openAppDetailed(ctx: Context, spoken: String): UniversalAppLauncher.LaunchOutcome =
-        UniversalAppLauncher.resolveAndLaunch(ctx, spoken)
+    fun openAppDetailed(
+        ctx: Context,
+        spoken: String,
+        isHindi: Boolean = true
+    ): UniversalAppLauncher.LaunchOutcome =
+        UniversalAppLauncher.resolveAndLaunch(ctx, spoken, isHindi)
 
-    fun openCamera(ctx: Context): Boolean {
+    fun openCameraDetailed(ctx: Context, isHindi: Boolean = true): UniversalAppLauncher.LaunchOutcome {
         val cameraIntent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-        return (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, cameraIntent) &&
-            launch(ctx, cameraIntent)) || openApp(ctx, "camera")
+        if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, cameraIntent)) {
+            return when (val r = launchWithOutcome(ctx, "Camera", "camera", cameraIntent, isHindi)) {
+                LaunchAttemptResult.Launched -> UniversalAppLauncher.LaunchOutcome.Launched("Camera", "")
+                is LaunchAttemptResult.BlockedInBackground -> UniversalAppLauncher.LaunchOutcome.BlockedByBackgroundRestriction(
+                    appLabel = r.label,
+                    packageName = "camera",
+                    notificationPosted = r.notificationPosted,
+                    isLockScreen = r.isLockScreen,
+                    reasonDetail = r.reasonDetail
+                )
+                LaunchAttemptResult.Failed -> openAppDetailed(ctx, "camera", isHindi)
+            }
+        }
+        return openAppDetailed(ctx, "camera", isHindi)
+    }
+
+    fun openCamera(ctx: Context): Boolean =
+        openCameraDetailed(ctx) is UniversalAppLauncher.LaunchOutcome.Launched
+
+    fun openSettingsDetailed(ctx: Context, isHindi: Boolean = true): LaunchAttemptResult {
+        val intent = Intent(Settings.ACTION_SETTINGS)
+        return if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, intent)) {
+            launchWithOutcome(ctx, "Settings", "com.android.settings", intent, isHindi)
+        } else {
+            LaunchAttemptResult.Failed
+        }
     }
 
     fun openSettings(ctx: Context): Boolean =
-        launch(ctx, Intent(Settings.ACTION_SETTINGS))
+        openSettingsDetailed(ctx) is LaunchAttemptResult.Launched
 
-    fun openContacts(ctx: Context): Boolean {
+    fun openContactsDetailed(ctx: Context, isHindi: Boolean = true): UniversalAppLauncher.LaunchOutcome {
         val contactsIntent = Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI)
-        return (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, contactsIntent) &&
-            launch(ctx, contactsIntent)) || openApp(ctx, "contacts")
+        if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, contactsIntent)) {
+            return when (val r = launchWithOutcome(ctx, "Contacts", "contacts", contactsIntent, isHindi)) {
+                LaunchAttemptResult.Launched -> UniversalAppLauncher.LaunchOutcome.Launched("Contacts", "")
+                is LaunchAttemptResult.BlockedInBackground -> UniversalAppLauncher.LaunchOutcome.BlockedByBackgroundRestriction(
+                    appLabel = r.label,
+                    packageName = "contacts",
+                    notificationPosted = r.notificationPosted,
+                    isLockScreen = r.isLockScreen,
+                    reasonDetail = r.reasonDetail
+                )
+                LaunchAttemptResult.Failed -> openAppDetailed(ctx, "contacts", isHindi)
+            }
+        }
+        return openAppDetailed(ctx, "contacts", isHindi)
     }
 
-    fun setAlarm(ctx: Context, hour24: Int, minute: Int, message: String? = null): Boolean {
+    fun openContacts(ctx: Context): Boolean =
+        openContactsDetailed(ctx) is UniversalAppLauncher.LaunchOutcome.Launched
+
+    fun setAlarmDetailed(
+        ctx: Context,
+        hour24: Int,
+        minute: Int,
+        message: String? = null,
+        isHindi: Boolean = true
+    ): LaunchAttemptResult {
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour24.coerceIn(0, 23))
             putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
@@ -102,52 +195,91 @@ object PhoneActions {
                 putExtra(AlarmClock.EXTRA_MESSAGE, message)
             }
         }
-        return launch(ctx, intent)
+        return launchWithOutcome(ctx, "Alarm", "alarm", intent, isHindi)
     }
 
-    fun openYouTubeSearch(ctx: Context, query: String): Boolean {
+    fun setAlarm(ctx: Context, hour24: Int, minute: Int, message: String? = null): Boolean =
+        setAlarmDetailed(ctx, hour24, minute, message) is LaunchAttemptResult.Launched
+
+    fun openYouTubeSearchDetailed(
+        ctx: Context,
+        query: String,
+        isHindi: Boolean = true
+    ): LaunchAttemptResult {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) {
-            return openApp(ctx, "youtube")
+            return when (val out = openAppDetailed(ctx, "youtube", isHindi)) {
+                is UniversalAppLauncher.LaunchOutcome.Launched -> LaunchAttemptResult.Launched
+                is UniversalAppLauncher.LaunchOutcome.BlockedByBackgroundRestriction ->
+                    LaunchAttemptResult.BlockedInBackground(
+                        label = out.appLabel,
+                        notificationPosted = out.notificationPosted,
+                        isLockScreen = out.isLockScreen,
+                        reasonDetail = out.reasonDetail
+                    )
+                else -> LaunchAttemptResult.Failed
+            }
         }
         val pm = ctx.packageManager
         val youtubeSearch = Intent(Intent.ACTION_SEARCH).apply {
             setPackage("com.google.android.youtube")
             putExtra(SearchManager.QUERY, cleanQuery)
         }
-        if (UniversalAppLauncher.isIntentResolvable(pm, youtubeSearch) && launch(ctx, youtubeSearch)) {
-            return true
+        if (UniversalAppLauncher.isIntentResolvable(pm, youtubeSearch)) {
+            return launchWithOutcome(ctx, "YouTube", "com.google.android.youtube", youtubeSearch, isHindi)
         }
         val webUri = Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(cleanQuery))
         val youtubeWeb = Intent(Intent.ACTION_VIEW, webUri).setPackage("com.google.android.youtube")
-        if (UniversalAppLauncher.isIntentResolvable(pm, youtubeWeb) && launch(ctx, youtubeWeb)) {
-            return true
+        if (UniversalAppLauncher.isIntentResolvable(pm, youtubeWeb)) {
+            return launchWithOutcome(ctx, "YouTube", "com.google.android.youtube", youtubeWeb, isHindi)
         }
         val browserFallback = Intent(Intent.ACTION_VIEW, webUri)
-        return UniversalAppLauncher.isIntentResolvable(pm, browserFallback) && launch(ctx, browserFallback)
+        if (UniversalAppLauncher.isIntentResolvable(pm, browserFallback)) {
+            return launchWithOutcome(ctx, "YouTube", "browser_youtube", browserFallback, isHindi)
+        }
+        return LaunchAttemptResult.Failed
     }
 
-    fun openInstagramSection(ctx: Context, query: String? = null): Boolean {
+    fun openYouTubeSearch(ctx: Context, query: String): Boolean =
+        openYouTubeSearchDetailed(ctx, query) is LaunchAttemptResult.Launched
+
+    fun openInstagramSectionDetailed(
+        ctx: Context,
+        query: String? = null,
+        isHindi: Boolean = true
+    ): LaunchAttemptResult {
         val clean = query?.trim().orEmpty()
-        if (clean.isBlank()) {
-            if (openApp(ctx, "instagram")) return true
-            val webFallback = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/"))
-            return UniversalAppLauncher.isIntentResolvable(ctx.packageManager, webFallback) &&
-                launch(ctx, webFallback)
-        }
         val pm = ctx.packageManager
-        val igReelsIntent = Intent(
-            Intent.ACTION_VIEW,
-            Uri.parse("https://www.instagram.com/reels/")
-        ).setPackage("com.instagram.android")
-        if ((clean.contains("reel", ignoreCase = true) || clean.contains("रील")) &&
-            UniversalAppLauncher.isIntentResolvable(pm, igReelsIntent) &&
-            launch(ctx, igReelsIntent)
-        ) {
-            return true
+        if (clean.contains("reel", ignoreCase = true) || clean.contains("रील")) {
+            val igReelsIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://www.instagram.com/reels/")
+            ).setPackage("com.instagram.android")
+            if (UniversalAppLauncher.isIntentResolvable(pm, igReelsIntent)) {
+                return launchWithOutcome(ctx, "Instagram Reels", "com.instagram.android", igReelsIntent, isHindi)
+            }
         }
-        return openApp(ctx, "instagram")
+        when (val out = openAppDetailed(ctx, "instagram", isHindi)) {
+            is UniversalAppLauncher.LaunchOutcome.Launched -> return LaunchAttemptResult.Launched
+            is UniversalAppLauncher.LaunchOutcome.BlockedByBackgroundRestriction ->
+                return LaunchAttemptResult.BlockedInBackground(
+                    label = out.appLabel,
+                    notificationPosted = out.notificationPosted,
+                    isLockScreen = out.isLockScreen,
+                    reasonDetail = out.reasonDetail
+                )
+            else -> Unit
+        }
+        val webFallback = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/"))
+        return if (UniversalAppLauncher.isIntentResolvable(pm, webFallback)) {
+            launchWithOutcome(ctx, "Instagram", "com.instagram.android", webFallback, isHindi)
+        } else {
+            LaunchAttemptResult.Failed
+        }
     }
+
+    fun openInstagramSection(ctx: Context, query: String? = null): Boolean =
+        openInstagramSectionDetailed(ctx, query) is LaunchAttemptResult.Launched
 
     /**
      * Resolves a phone number or contact name for confirmation BEFORE placing or dialing any call.
@@ -179,35 +311,43 @@ object PhoneActions {
      * Opens the system phone dialer (ACTION_DIAL) with the selected number pre-filled.
      * Never places a call silently and requires no CALL_PHONE permission.
      */
-    fun dialNumber(ctx: Context, number: String): Boolean {
+    fun dialNumberDetailed(ctx: Context, number: String, isHindi: Boolean = true): LaunchAttemptResult {
         val safeNumber = normalizeDialDigits(number)
-        if (safeNumber.isBlank()) return false
+        if (safeNumber.isBlank()) return LaunchAttemptResult.Failed
         val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(safeNumber)))
-        if (!UniversalAppLauncher.isIntentResolvable(ctx.packageManager, dialIntent)) return false
-        return launch(ctx, dialIntent)
+        if (!UniversalAppLauncher.isIntentResolvable(ctx.packageManager, dialIntent)) return LaunchAttemptResult.Failed
+        return launchWithOutcome(ctx, "Dial $safeNumber", "dialer", dialIntent, isHindi)
     }
+
+    fun dialNumber(ctx: Context, number: String): Boolean =
+        dialNumberDetailed(ctx, number) is LaunchAttemptResult.Launched
 
     /**
      * Executes an outgoing phone action ONLY after explicit user confirmation.
      * Defaults to ACTION_DIAL; uses ACTION_CALL only when preferDirectCall=true and CALL_PHONE is granted.
      */
+    fun executeConfirmedCallDetailed(
+        ctx: Context,
+        number: String,
+        preferDirectCall: Boolean = false,
+        isHindi: Boolean = true
+    ): LaunchAttemptResult {
+        val safeNumber = normalizeDialDigits(number)
+        if (safeNumber.isBlank()) return LaunchAttemptResult.Failed
+        if (preferDirectCall && granted(ctx, Manifest.permission.CALL_PHONE)) {
+            val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(safeNumber)))
+            if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, callIntent)) {
+                return launchWithOutcome(ctx, "Call $safeNumber", "dialer_call", callIntent, isHindi)
+            }
+        }
+        return dialNumberDetailed(ctx, safeNumber, isHindi)
+    }
+
     fun executeConfirmedCall(
         ctx: Context,
         number: String,
         preferDirectCall: Boolean = false
-    ): Boolean {
-        val safeNumber = normalizeDialDigits(number)
-        if (safeNumber.isBlank()) return false
-        if (preferDirectCall && granted(ctx, Manifest.permission.CALL_PHONE)) {
-            val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(safeNumber)))
-            if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, callIntent) &&
-                launch(ctx, callIntent)
-            ) {
-                return true
-            }
-        }
-        return dialNumber(ctx, safeNumber)
-    }
+    ): Boolean = executeConfirmedCallDetailed(ctx, number, preferDirectCall) is LaunchAttemptResult.Launched
 
     internal fun normalizeDialDigits(raw: String): String =
         raw.filterIndexed { index, ch ->

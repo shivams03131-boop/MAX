@@ -38,6 +38,8 @@
 
     <string name="notification_channel_name">MAX Background Voice</string>
     <string name="notification_channel_desc">Shows when MAX microphone background listening is active.</string>
+    <string name="launch_channel_name">MAX App Launch Prompts</string>
+    <string name="launch_channel_desc">Lets you tap to open an app when Android blocks automatic background launch.</string>
     <string name="notification_listening_title">MAX सुन रही है</string>
     <string name="notification_listening_wake_subtitle">"Hey MAX" या "Hello MAX" सुन रही हूँ · बंद करने के लिए "Stop MAX"</string>
     <string name="notification_listening_direct_subtitle">सीधे कमांड सुन रही हूँ · बंद करने के लिए Stop दबाएं</string>

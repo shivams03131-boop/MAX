@@ -66,6 +66,9 @@ class MaxVoice(
     @Volatile
     private var activeUtteranceId: String = ""
 
+    @Volatile
+    private var intentionallyStopped: Boolean = false
+
     private var cachedHindiVoice: Voice? = null
     private var cachedEnglishVoice: Voice? = null
 
@@ -114,7 +117,9 @@ class MaxVoice(
 
             override fun onStop(utteranceId: String?, interrupted: Boolean) {
                 MaxAvatarBridge.onSpeechEnded()
-                main.post(onDone)
+                if (!intentionallyStopped) {
+                    main.post(onDone)
+                }
             }
 
             @Deprecated("Deprecated in Java")
@@ -222,6 +227,7 @@ class MaxVoice(
         }
 
         val uid = "max_${System.nanoTime()}"
+        intentionallyStopped = false
         activeUtteranceId = uid
         activeText = clean
         val status = tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uid)
@@ -233,6 +239,8 @@ class MaxVoice(
     }
 
     fun stop() {
+        intentionallyStopped = true
+        activeUtteranceId = ""
         activeText = ""
         MaxAvatarBridge.onSpeechEnded()
         if (ready) {

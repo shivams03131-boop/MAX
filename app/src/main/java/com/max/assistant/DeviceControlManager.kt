@@ -280,9 +280,8 @@ object DeviceControlManager {
         sdkInt: Int = Build.VERSION.SDK_INT
     ): ActionOutcome {
         if (sdkInt >= Build.VERSION_CODES.Q) {
-            val opened = openSettingsTarget(ctx, SettingsTarget.WIFI)
-            return if (opened) {
-                ActionOutcome.OpenedSettingsPanel(
+            return when (val openRes = openSettingsTargetDetailed(ctx, SettingsTarget.WIFI, "Wi-Fi Settings", isHindi, sdkInt)) {
+                PhoneActions.LaunchAttemptResult.Launched -> ActionOutcome.OpenedSettingsPanel(
                     if (isHindi) {
                         "Android 10 और नए वर्ज़न में ऐप सीधे Wi-Fi नहीं बदल सकते। मैंने आपके लिए Wi-Fi कंट्रोल पैनल खोल दिया है।"
                     } else {
@@ -290,8 +289,15 @@ object DeviceControlManager {
                     },
                     SettingsTarget.WIFI
                 )
-            } else {
-                ActionOutcome.FailedOrRestricted(
+                is PhoneActions.LaunchAttemptResult.BlockedInBackground -> ActionOutcome.FailedOrRestricted(
+                    BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                        appLabel = openRes.label,
+                        notificationPosted = openRes.notificationPosted,
+                        isLockScreen = openRes.isLockScreen,
+                        isHindi = isHindi
+                    )
+                )
+                PhoneActions.LaunchAttemptResult.Failed -> ActionOutcome.FailedOrRestricted(
                     if (isHindi) "Wi-Fi सेटिंग्स नहीं खुल पाई।"
                     else "Couldn't open Wi-Fi settings."
                 )
@@ -350,9 +356,8 @@ object DeviceControlManager {
     // --- Mobile Hotspot ---
 
     fun handleHotspotCommand(ctx: Context, isHindi: Boolean): ActionOutcome {
-        val opened = openSettingsTarget(ctx, SettingsTarget.HOTSPOT)
-        return if (opened) {
-            ActionOutcome.OpenedSettingsPanel(
+        return when (val openRes = openSettingsTargetDetailed(ctx, SettingsTarget.HOTSPOT, "Hotspot Settings", isHindi)) {
+            PhoneActions.LaunchAttemptResult.Launched -> ActionOutcome.OpenedSettingsPanel(
                 if (isHindi) {
                     "Android सुरक्षा नियमों के कारण ऐप्स सीधे Mobile Hotspot चालू या बंद नहीं कर सकते। मैंने Hotspot और Tethering सेटिंग्स खोल दी हैं।"
                 } else {
@@ -360,8 +365,15 @@ object DeviceControlManager {
                 },
                 SettingsTarget.HOTSPOT
             )
-        } else {
-            ActionOutcome.FailedOrRestricted(
+            is PhoneActions.LaunchAttemptResult.BlockedInBackground -> ActionOutcome.FailedOrRestricted(
+                BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                    appLabel = openRes.label,
+                    notificationPosted = openRes.notificationPosted,
+                    isLockScreen = openRes.isLockScreen,
+                    isHindi = isHindi
+                )
+            )
+            PhoneActions.LaunchAttemptResult.Failed -> ActionOutcome.FailedOrRestricted(
                 if (isHindi) "Hotspot सेटिंग्स नहीं खुल पाई।"
                 else "Couldn't open Hotspot settings."
             )
@@ -427,26 +439,43 @@ object DeviceControlManager {
             // Android 13+ (API 33+): BluetoothAdapter.enable() is unsupported; use system ACTION_REQUEST_ENABLE flow
             if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
                 val requestIntent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
-                if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, requestIntent) &&
-                    launchActivitySafely(ctx, requestIntent)
-                ) {
-                    return ActionOutcome.OpenedSettingsPanel(
-                        if (isHindi) "Bluetooth चालू करने के लिए सिस्टम डायलॉग खोल रही हूँ। कृपया Allow दबाएँ।"
-                        else "Opening the system Bluetooth prompt. Please confirm to turn it on.",
-                        SettingsTarget.BLUETOOTH
-                    )
+                if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, requestIntent)) {
+                    when (val res = launchWithBalPolicy(ctx, "Bluetooth", "bluetooth_enable", requestIntent, isHindi)) {
+                        PhoneActions.LaunchAttemptResult.Launched -> return ActionOutcome.OpenedSettingsPanel(
+                            if (isHindi) "Bluetooth चालू करने के लिए सिस्टम डायलॉग खोल रही हूँ। कृपया Allow दबाएँ।"
+                            else "Opening the system Bluetooth prompt. Please confirm to turn it on.",
+                            SettingsTarget.BLUETOOTH
+                        )
+                        is PhoneActions.LaunchAttemptResult.BlockedInBackground -> return ActionOutcome.FailedOrRestricted(
+                            BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                                appLabel = res.label,
+                                notificationPosted = res.notificationPosted,
+                                isLockScreen = res.isLockScreen,
+                                isHindi = isHindi
+                            )
+                        )
+                        PhoneActions.LaunchAttemptResult.Failed -> Unit
+                    }
                 }
-                if (openSettingsTarget(ctx, SettingsTarget.BLUETOOTH)) {
-                    return ActionOutcome.OpenedSettingsPanel(
+                return when (val res = openSettingsTargetDetailed(ctx, SettingsTarget.BLUETOOTH, "Bluetooth Settings", isHindi, sdkInt)) {
+                    PhoneActions.LaunchAttemptResult.Launched -> ActionOutcome.OpenedSettingsPanel(
                         if (isHindi) "Bluetooth सेटिंग्स खोल दी हैं, कृपया वहाँ से चालू करें।"
                         else "Opened Bluetooth settings so you can turn it on.",
                         SettingsTarget.BLUETOOTH
                     )
+                    is PhoneActions.LaunchAttemptResult.BlockedInBackground -> ActionOutcome.FailedOrRestricted(
+                        BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                            appLabel = res.label,
+                            notificationPosted = res.notificationPosted,
+                            isLockScreen = res.isLockScreen,
+                            isHindi = isHindi
+                        )
+                    )
+                    PhoneActions.LaunchAttemptResult.Failed -> ActionOutcome.FailedOrRestricted(
+                        if (isHindi) "Bluetooth प्रॉम्प्ट नहीं खुल सका।"
+                        else "Couldn't open the Bluetooth enable prompt."
+                    )
                 }
-                return ActionOutcome.FailedOrRestricted(
-                    if (isHindi) "Bluetooth प्रॉम्प्ट नहीं खुल सका।"
-                    else "Couldn't open the Bluetooth enable prompt."
-                )
             }
 
             // Android 8–12 (API 26–32)
@@ -847,16 +876,29 @@ object DeviceControlManager {
                 putExtra(AlarmClock.EXTRA_MESSAGE, message)
             }
         }
-        return if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, intent) &&
-            launchActivitySafely(ctx, intent)
-        ) {
-            val formatted = formatDurationLabel(safeSeconds, isHindi)
-            ActionOutcome.Succeeded(
-                if (isHindi) "$formatted का टाइमर खोल रही हूँ।" else "Opening a timer for $formatted.",
-                HaruState.HAPPY
+        if (!UniversalAppLauncher.isIntentResolvable(ctx.packageManager, intent)) {
+            return ActionOutcome.FailedOrRestricted(
+                if (isHindi) "टाइमर सेट करने के लिए Clock ऐप नहीं मिला।"
+                else "No Clock app was found to set a timer."
             )
-        } else {
-            ActionOutcome.FailedOrRestricted(
+        }
+        return when (val res = launchWithBalPolicy(ctx, "Timer", "timer", intent, isHindi)) {
+            PhoneActions.LaunchAttemptResult.Launched -> {
+                val formatted = formatDurationLabel(safeSeconds, isHindi)
+                ActionOutcome.Succeeded(
+                    if (isHindi) "$formatted का टाइमर खोल रही हूँ।" else "Opening a timer for $formatted.",
+                    HaruState.HAPPY
+                )
+            }
+            is PhoneActions.LaunchAttemptResult.BlockedInBackground -> ActionOutcome.FailedOrRestricted(
+                BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                    appLabel = res.label,
+                    notificationPosted = res.notificationPosted,
+                    isLockScreen = res.isLockScreen,
+                    isHindi = isHindi
+                )
+            )
+            PhoneActions.LaunchAttemptResult.Failed -> ActionOutcome.FailedOrRestricted(
                 if (isHindi) "टाइमर सेट करने के लिए Clock ऐप नहीं मिला।"
                 else "No Clock app was found to set a timer."
             )
@@ -880,7 +922,16 @@ object DeviceControlManager {
         ctx: Context,
         target: SettingsTarget,
         sdkInt: Int = Build.VERSION.SDK_INT
-    ): Boolean {
+    ): Boolean = openSettingsTargetDetailed(ctx, target, "${target.name} Settings", isHindi = true, sdkInt = sdkInt) is
+        PhoneActions.LaunchAttemptResult.Launched
+
+    fun openSettingsTargetDetailed(
+        ctx: Context,
+        target: SettingsTarget,
+        label: String,
+        isHindi: Boolean,
+        sdkInt: Int = Build.VERSION.SDK_INT
+    ): PhoneActions.LaunchAttemptResult {
         val candidates: List<Intent> = when (target) {
             SettingsTarget.MAIN -> listOf(Intent(Settings.ACTION_SETTINGS))
             SettingsTarget.DISPLAY,
@@ -984,13 +1035,10 @@ object DeviceControlManager {
         }
 
         val pm = ctx.packageManager
-        for (intent in candidates) {
-            if (UniversalAppLauncher.isIntentResolvable(pm, intent) && launchActivitySafely(ctx, intent)) {
-                return true
-            }
-        }
-        // Final unguarded try on the primary candidate in case package visibility flags differ on OEM ROM
-        return candidates.firstOrNull()?.let { launchActivitySafely(ctx, it) } ?: false
+        val resolvedIntent = candidates.firstOrNull { UniversalAppLauncher.isIntentResolvable(pm, it) }
+            ?: candidates.firstOrNull()
+            ?: return PhoneActions.LaunchAttemptResult.Failed
+        return launchWithBalPolicy(ctx, label, "settings_${target.name.lowercase()}", resolvedIntent, isHindi)
     }
 
     // --- Battery, Network & Device Info ---
@@ -1175,21 +1223,59 @@ object DeviceControlManager {
     private fun hasPermission(ctx: Context, permission: String): Boolean =
         ctx.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
-    private fun launchActivitySafely(ctx: Context, intent: Intent): Boolean {
+    private fun launchWithBalPolicy(
+        ctx: Context,
+        label: String,
+        packageHint: String,
+        intent: Intent,
+        isHindi: Boolean
+    ): PhoneActions.LaunchAttemptResult {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val acc = MaxAccessibilityService.instance
-        if (acc != null) {
-            try {
-                acc.startActivity(intent)
-                return true
-            } catch (_: Exception) {
+        return when (val eligibility = BackgroundLaunchPolicy.evaluateLaunchEligibility(ctx)) {
+            is BackgroundLaunchPolicy.LaunchEligibility.BlockedByLockScreen -> {
+                val fallback = BackgroundLaunchPolicy.postLaunchActionNotification(
+                    ctx = ctx,
+                    appLabel = label,
+                    packageName = packageHint,
+                    launchIntent = intent,
+                    isHindi = isHindi,
+                    isLockScreen = true
+                )
+                PhoneActions.LaunchAttemptResult.BlockedInBackground(
+                    label = label,
+                    notificationPosted = fallback.posted,
+                    isLockScreen = true,
+                    reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
+                )
+            }
+            is BackgroundLaunchPolicy.LaunchEligibility.BlockedByBackgroundRestriction -> {
+                val fallback = BackgroundLaunchPolicy.postLaunchActionNotification(
+                    ctx = ctx,
+                    appLabel = label,
+                    packageName = packageHint,
+                    launchIntent = intent,
+                    isHindi = isHindi,
+                    isLockScreen = false
+                )
+                PhoneActions.LaunchAttemptResult.BlockedInBackground(
+                    label = label,
+                    notificationPosted = fallback.posted,
+                    isLockScreen = false,
+                    reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
+                )
+            }
+            is BackgroundLaunchPolicy.LaunchEligibility.Allowed -> {
+                try {
+                    ctx.startActivity(intent)
+                    PhoneActions.LaunchAttemptResult.Launched
+                } catch (_: Exception) {
+                    PhoneActions.LaunchAttemptResult.Failed
+                }
             }
         }
-        return try {
-            ctx.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
-        }
     }
+
+    private fun launchActivitySafely(ctx: Context, intent: Intent): Boolean =
+        launchWithBalPolicy(ctx, "System Settings", "settings", intent, isHindi = true) is
+            PhoneActions.LaunchAttemptResult.Launched
 }

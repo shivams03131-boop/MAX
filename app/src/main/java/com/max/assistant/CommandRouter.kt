@@ -57,6 +57,14 @@ object CommandRouter {
             val initialQuery: String = "",
             val reply: String
         ) : CommandOutcome
+        data class BackgroundLaunchBlocked(
+            val appLabel: String,
+            val packageName: String,
+            val notificationPosted: Boolean,
+            val isLockScreen: Boolean,
+            val reasonDetail: String,
+            val reply: String
+        ) : CommandOutcome
         data class StopBackgroundListening(val reply: String) : CommandOutcome
         data class NeedsNotificationAccess(val prompt: String) : CommandOutcome
         data class Greeting(val cleanText: String) : CommandOutcome
@@ -244,15 +252,28 @@ object CommandRouter {
             val parsed = parseAlarmTime(t)
             if (parsed != null) {
                 val (hour, minute) = parsed
-                val ok = PhoneActions.setAlarm(ctx, hour, minute, "MAX Alarm")
-                return if (ok) {
-                    val timeLabel = String.format(Locale.ENGLISH, "%02d:%02d", hour, minute)
-                    CommandOutcome.Handled(
-                        msg("$timeLabel का अलार्म सेट कर रही हूँ।", "Setting an alarm for $timeLabel."),
-                        HaruState.HAPPY
+                return when (val alarmRes = PhoneActions.setAlarmDetailed(ctx, hour, minute, "MAX Alarm", hi)) {
+                    PhoneActions.LaunchAttemptResult.Launched -> {
+                        val timeLabel = String.format(Locale.ENGLISH, "%02d:%02d", hour, minute)
+                        CommandOutcome.Handled(
+                            msg("$timeLabel का अलार्म सेट कर रही हूँ।", "Setting an alarm for $timeLabel."),
+                            HaruState.HAPPY
+                        )
+                    }
+                    is PhoneActions.LaunchAttemptResult.BlockedInBackground -> CommandOutcome.BackgroundLaunchBlocked(
+                        appLabel = alarmRes.label,
+                        packageName = "alarm",
+                        notificationPosted = alarmRes.notificationPosted,
+                        isLockScreen = alarmRes.isLockScreen,
+                        reasonDetail = alarmRes.reasonDetail,
+                        reply = BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                            appLabel = alarmRes.label,
+                            notificationPosted = alarmRes.notificationPosted,
+                            isLockScreen = alarmRes.isLockScreen,
+                            isHindi = hi
+                        )
                     )
-                } else {
-                    CommandOutcome.Handled(
+                    PhoneActions.LaunchAttemptResult.Failed -> CommandOutcome.Handled(
                         msg("अलार्म सेट करने में दिक्कत आई।", "I couldn't open the clock app to set that alarm."),
                         HaruState.SAD
                     )
@@ -385,13 +406,25 @@ object CommandRouter {
 
         val ytQuery = extractYouTubeSearchQuery(t)
         if (!ytQuery.isNullOrBlank()) {
-            return if (PhoneActions.openYouTubeSearch(ctx, ytQuery)) {
-                CommandOutcome.Handled(
+            return when (val ytRes = PhoneActions.openYouTubeSearchDetailed(ctx, ytQuery, hi)) {
+                PhoneActions.LaunchAttemptResult.Launched -> CommandOutcome.Handled(
                     msg("YouTube पर \"$ytQuery\" खोज रही हूँ।", "Searching YouTube for \"$ytQuery\"."),
                     HaruState.HAPPY
                 )
-            } else {
-                CommandOutcome.Handled(
+                is PhoneActions.LaunchAttemptResult.BlockedInBackground -> CommandOutcome.BackgroundLaunchBlocked(
+                    appLabel = ytRes.label,
+                    packageName = "com.google.android.youtube",
+                    notificationPosted = ytRes.notificationPosted,
+                    isLockScreen = ytRes.isLockScreen,
+                    reasonDetail = ytRes.reasonDetail,
+                    reply = BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                        appLabel = ytRes.label,
+                        notificationPosted = ytRes.notificationPosted,
+                        isLockScreen = ytRes.isLockScreen,
+                        isHindi = hi
+                    )
+                )
+                PhoneActions.LaunchAttemptResult.Failed -> CommandOutcome.Handled(
                     msg("YouTube खोलने में दिक्कत आई।", "I couldn't open YouTube right now."),
                     HaruState.SAD
                 )
@@ -400,13 +433,25 @@ object CommandRouter {
 
         val igSection = extractInstagramSectionQuery(t)
         if (igSection != null) {
-            return if (PhoneActions.openInstagramSection(ctx, igSection)) {
-                CommandOutcome.Handled(
+            return when (val igRes = PhoneActions.openInstagramSectionDetailed(ctx, igSection, hi)) {
+                PhoneActions.LaunchAttemptResult.Launched -> CommandOutcome.Handled(
                     msg("Instagram खोल रही हूँ।", "Opening Instagram."),
                     HaruState.HAPPY
                 )
-            } else {
-                CommandOutcome.Handled(
+                is PhoneActions.LaunchAttemptResult.BlockedInBackground -> CommandOutcome.BackgroundLaunchBlocked(
+                    appLabel = igRes.label,
+                    packageName = "com.instagram.android",
+                    notificationPosted = igRes.notificationPosted,
+                    isLockScreen = igRes.isLockScreen,
+                    reasonDetail = igRes.reasonDetail,
+                    reply = BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                        appLabel = igRes.label,
+                        notificationPosted = igRes.notificationPosted,
+                        isLockScreen = igRes.isLockScreen,
+                        isHindi = hi
+                    )
+                )
+                PhoneActions.LaunchAttemptResult.Failed -> CommandOutcome.Handled(
                     msg("Instagram ऐप नहीं मिला।", "I couldn't open Instagram."),
                     HaruState.SAD
                 )
@@ -440,27 +485,34 @@ object CommandRouter {
 
         // --- Direct System Intents (Camera, Settings, Contacts) ---
         if (has("open camera", "कैमरा खोलो", "camera kholo", "camera open")) {
-            return if (PhoneActions.openCamera(ctx)) {
-                CommandOutcome.Handled(msg("कैमरा खोल रही हूँ।", "Opening Camera."), HaruState.HAPPY)
-            } else {
-                CommandOutcome.Handled(msg("कैमरा ऐप नहीं मिला।", "I couldn't open the Camera."), HaruState.SAD)
-            }
+            return launchOutcomeToCommandOutcome(PhoneActions.openCameraDetailed(ctx, hi), hi, "Camera", "कैमरा खोल रही हूँ।", "Opening Camera.")
         }
 
         if (has("open settings", "सेटिंग खोलो", "सेटिंग्स खोलो", "settings kholo", "setting kholo", "settings open")) {
-            return if (PhoneActions.openSettings(ctx)) {
-                CommandOutcome.Handled(msg("सेटिंग्स खोल रही हूँ।", "Opening Settings."), HaruState.HAPPY)
-            } else {
-                CommandOutcome.Handled(msg("सेटिंग्स नहीं खुल पाई।", "I couldn't open Settings."), HaruState.SAD)
+            return when (val setRes = PhoneActions.openSettingsDetailed(ctx, hi)) {
+                PhoneActions.LaunchAttemptResult.Launched ->
+                    CommandOutcome.Handled(msg("सेटिंग्स खोल रही हूँ।", "Opening Settings."), HaruState.HAPPY)
+                is PhoneActions.LaunchAttemptResult.BlockedInBackground ->
+                    CommandOutcome.BackgroundLaunchBlocked(
+                        appLabel = setRes.label,
+                        packageName = "com.android.settings",
+                        notificationPosted = setRes.notificationPosted,
+                        isLockScreen = setRes.isLockScreen,
+                        reasonDetail = setRes.reasonDetail,
+                        reply = BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                            appLabel = setRes.label,
+                            notificationPosted = setRes.notificationPosted,
+                            isLockScreen = setRes.isLockScreen,
+                            isHindi = hi
+                        )
+                    )
+                PhoneActions.LaunchAttemptResult.Failed ->
+                    CommandOutcome.Handled(msg("सेटिंग्स नहीं खुल पाई।", "I couldn't open Settings."), HaruState.SAD)
             }
         }
 
         if (has("open contacts", "कॉन्टैक्ट खोलो", "कॉन्टैक्ट्स खोलो", "contacts kholo", "contacts open")) {
-            return if (PhoneActions.openContacts(ctx)) {
-                CommandOutcome.Handled(msg("कॉन्टैक्ट्स खोल रही हूँ।", "Opening Contacts."), HaruState.HAPPY)
-            } else {
-                CommandOutcome.Handled(msg("कॉन्टैक्ट्स ऐप नहीं मिला।", "I couldn't open Contacts."), HaruState.SAD)
-            }
+            return launchOutcomeToCommandOutcome(PhoneActions.openContactsDetailed(ctx, hi), hi, "Contacts", "कॉन्टैक्ट्स खोल रही हूँ।", "Opening Contacts.")
         }
 
         // --- Screen actions (need Accessibility) ---
@@ -491,11 +543,26 @@ object CommandRouter {
         // --- Open Installed App (Universal Android 8-16+ PackageManager discovery) ---
         val appName = extractAppToOpen(t)
         if (!appName.isNullOrBlank()) {
-            when (val launchOutcome = PhoneActions.openAppDetailed(ctx, appName)) {
+            when (val launchOutcome = PhoneActions.openAppDetailed(ctx, appName, hi)) {
                 is UniversalAppLauncher.LaunchOutcome.Launched -> {
                     return CommandOutcome.Handled(
                         msg("${launchOutcome.appLabel} खोल रही हूँ।", "Opening ${launchOutcome.appLabel}."),
                         HaruState.HAPPY
+                    )
+                }
+                is UniversalAppLauncher.LaunchOutcome.BlockedByBackgroundRestriction -> {
+                    return CommandOutcome.BackgroundLaunchBlocked(
+                        appLabel = launchOutcome.appLabel,
+                        packageName = launchOutcome.packageName,
+                        notificationPosted = launchOutcome.notificationPosted,
+                        isLockScreen = launchOutcome.isLockScreen,
+                        reasonDetail = launchOutcome.reasonDetail,
+                        reply = BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                            appLabel = launchOutcome.appLabel,
+                            notificationPosted = launchOutcome.notificationPosted,
+                            isLockScreen = launchOutcome.isLockScreen,
+                            isHindi = hi
+                        )
                     )
                 }
                 is UniversalAppLauncher.LaunchOutcome.Ambiguous -> {
@@ -551,6 +618,38 @@ object CommandRouter {
         }
 
         return CommandOutcome.NotACommand
+    }
+
+    private fun launchOutcomeToCommandOutcome(
+        launchOutcome: UniversalAppLauncher.LaunchOutcome,
+        isHindi: Boolean,
+        fallbackLabel: String,
+        okHi: String,
+        okEn: String
+    ): CommandOutcome {
+        return when (launchOutcome) {
+            is UniversalAppLauncher.LaunchOutcome.Launched ->
+                CommandOutcome.Handled(if (isHindi) okHi else okEn, HaruState.HAPPY)
+            is UniversalAppLauncher.LaunchOutcome.BlockedByBackgroundRestriction ->
+                CommandOutcome.BackgroundLaunchBlocked(
+                    appLabel = launchOutcome.appLabel,
+                    packageName = launchOutcome.packageName,
+                    notificationPosted = launchOutcome.notificationPosted,
+                    isLockScreen = launchOutcome.isLockScreen,
+                    reasonDetail = launchOutcome.reasonDetail,
+                    reply = BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                        appLabel = launchOutcome.appLabel,
+                        notificationPosted = launchOutcome.notificationPosted,
+                        isLockScreen = launchOutcome.isLockScreen,
+                        isHindi = isHindi
+                    )
+                )
+            else ->
+                CommandOutcome.Handled(
+                    if (isHindi) "$fallbackLabel ऐप नहीं मिला।" else "I couldn't open $fallbackLabel.",
+                    HaruState.SAD
+                )
+        }
     }
 
     internal fun extractCallTarget(lower: String): String? {

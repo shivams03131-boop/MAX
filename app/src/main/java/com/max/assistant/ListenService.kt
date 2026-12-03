@@ -51,6 +51,7 @@ class ListenService : Service() {
             isRunning.set(false)
             MaxController.init(applicationContext)
             MaxController.setConversation(false)
+            MaxController.notifyMicPermissionMissing()
             stopSelf()
             return START_NOT_STICKY
         }
