@@ -81,11 +81,19 @@ object MaxController {
         val needsAppCheckSetup: Boolean = false,
         val batteryOptimizationIgnored: Boolean = true,
         val voiceSettings: MaxVoice.VoiceSettings = MaxVoice.VoiceSettings(),
-        val voiceReport: MaxVoice.VoiceAvailabilityReport = MaxVoice.VoiceAvailabilityReport()
+        val voiceReport: MaxVoice.VoiceAvailabilityReport = MaxVoice.VoiceAvailabilityReport(),
+        val personalityMode: PersonalityMode = PersonalityMode.SWEET_AND_CARING,
+        val rgbSettings: RgbEdgeSettings = RgbEdgeSettings(),
+        val showPersonalityRgbSheet: Boolean = false
     )
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    private val _speechAmplitude = MutableStateFlow(0f)
+    val speechAmplitude: StateFlow<Float> = _speechAmplitude.asStateFlow()
+
+    private var prefStore: MaxPreferenceStore? = null
 
     private lateinit var app: Context
     private lateinit var speech: SpeechListener
@@ -129,11 +137,27 @@ object MaxController {
 
     fun init(ctx: Context) {
         if (ready) {
+            val newApp = ctx.applicationContext
+            if (app !== newApp) {
+                app = newApp
+                val refreshedStore = MaxPreferenceStore(newApp)
+                prefStore = refreshedStore
+                _uiState.update {
+                    it.copy(
+                        personalityMode = refreshedStore.loadPersonalityMode(),
+                        rgbSettings = refreshedStore.loadRgbSettings()
+                    )
+                }
+            }
             refreshDeviceStates(ctx)
             return
         }
         ready = true
         app = ctx.applicationContext
+        val store = MaxPreferenceStore(app)
+        prefStore = store
+        val savedPersonality = store.loadPersonalityMode()
+        val savedRgb = store.loadRgbSettings()
         brain = GeminiBrain(context = app)
         DeviceControlManager.setOnTorchChangedListener { enabled ->
             _uiState.update {
@@ -157,6 +181,7 @@ object MaxController {
             },
             onDone = {
                 speaking = false
+                _speechAmplitude.value = 0f
                 val targetState = postSpeechEmotion
                 postSpeechEmotion = HaruState.IDLE
                 _uiState.update { it.copy(haruState = targetState) }
@@ -167,9 +192,18 @@ object MaxController {
             },
             onReportUpdated = { report ->
                 _uiState.update { it.copy(voiceReport = report) }
+            },
+            onSpeechAmplitude = { amp ->
+                _speechAmplitude.value = amp
             }
         )
-        _uiState.update { it.copy(voiceSettings = voice.getSettings()) }
+        _uiState.update {
+            it.copy(
+                voiceSettings = voice.getSettings(),
+                personalityMode = savedPersonality,
+                rgbSettings = savedRgb
+            )
+        }
         refreshDeviceStates(app)
 
         speech = SpeechListener(
@@ -406,7 +440,8 @@ object MaxController {
     fun greet() {
         wave()
         postSpeechEmotion = HaruState.HAPPY
-        say("हाय! मैं मैक्स हूँ। बताइए, मैं आपकी क्या मदद करूँ?")
+        val isHindi = !ready || speech.isHindiSelected()
+        say(_uiState.value.personalityMode.greetingLine(isHindi = isHindi))
     }
 
     fun wave() {
@@ -1389,8 +1424,9 @@ object MaxController {
         }
         aiJob = scope.launch {
             try {
+                val activePersonality = _uiState.value.personalityMode
                 when (
-                    val result = brain.ask(prompt) { partial ->
+                    val result = brain.ask(prompt, personalityMode = activePersonality) { partial ->
                         _uiState.update { it.copy(reply = partial) }
                     }
                 ) {
@@ -1540,6 +1576,56 @@ object MaxController {
 
     fun setPreviewNewCharacter(enabled: Boolean) {
         _uiState.update { it.copy(previewNewCharacter = enabled) }
+    }
+
+    fun openPersonalityRgbSheet() {
+        _uiState.update { it.copy(showPersonalityRgbSheet = true) }
+    }
+
+    fun closePersonalityRgbSheet() {
+        _uiState.update { it.copy(showPersonalityRgbSheet = false) }
+    }
+
+    fun setPersonalityMode(mode: PersonalityMode) {
+        prefStore?.savePersonalityMode(mode)
+        _uiState.update { it.copy(personalityMode = mode) }
+    }
+
+    fun previewPersonalityVoice(mode: PersonalityMode) {
+        val isHindi = !ready || speech.isHindiSelected()
+        val sample = if (isHindi) mode.previewSampleHi else mode.previewSampleEn
+        postSpeechEmotion = HaruState.HAPPY
+        if (ready) {
+            say(sample)
+        } else {
+            _uiState.update { it.copy(reply = sample) }
+        }
+    }
+
+    fun setRgbEnabled(enabled: Boolean) {
+        updateRgbSettings { it.copy(enabled = enabled) }
+    }
+
+    fun setRgbTheme(theme: RgbEdgeTheme) {
+        updateRgbSettings { it.copy(theme = theme) }
+    }
+
+    fun setRgbSpeed(speed: Float) {
+        updateRgbSettings { it.copy(speed = speed) }
+    }
+
+    fun setRgbBrightness(brightness: Float) {
+        updateRgbSettings { it.copy(brightness = brightness) }
+    }
+
+    fun setRgbThicknessDp(thicknessDp: Float) {
+        updateRgbSettings { it.copy(thicknessDp = thicknessDp) }
+    }
+
+    private fun updateRgbSettings(transform: (RgbEdgeSettings) -> RgbEdgeSettings) {
+        val nextRaw = transform(_uiState.value.rgbSettings)
+        val persisted = prefStore?.saveRgbSettings(nextRaw) ?: nextRaw.sanitized()
+        _uiState.update { it.copy(rgbSettings = persisted) }
     }
 
     internal fun setStateForTesting(transform: (UiState) -> UiState) {

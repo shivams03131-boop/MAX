@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tune
@@ -67,6 +68,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,6 +84,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.live2d.demo.minimum.LAppMinimumDelegate
 import com.max.assistant.ui.theme.MaxBackground
@@ -155,8 +160,25 @@ class MainActivity : ComponentActivity() {
 @Composable
 internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
     val ctx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val state by MaxController.uiState.collectAsStateWithLifecycle()
     var showVoiceSettings by remember { mutableStateOf(false) }
+    var isUiActive by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isUiActive = true
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> isUiActive = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun startForegroundVoiceSafely() {
         when (val outcome = ListenService.start(ctx)) {
@@ -297,6 +319,8 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                     haruState = state.haruState,
                     waving = state.waving,
                     useLive2D = useLive2D && !state.previewNewCharacter,
+                    personalityMode = state.personalityMode,
+                    onOpenPersonalityRgbSheet = { MaxController.openPersonalityRgbSheet() },
                     onOpenAvatarPackSheet = { MaxController.openAvatarPackSheet() },
                     modifier = Modifier
                         .weight(1f)
@@ -367,6 +391,8 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                     haruState = state.haruState,
                     waving = state.waving,
                     useLive2D = useLive2D && !state.previewNewCharacter,
+                    personalityMode = state.personalityMode,
+                    onOpenPersonalityRgbSheet = { MaxController.openPersonalityRgbSheet() },
                     onOpenAvatarPackSheet = { MaxController.openAvatarPackSheet() },
                     modifier = Modifier
                         .height(160.dp)
@@ -429,6 +455,8 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                     haruState = state.haruState,
                     waving = state.waving,
                     useLive2D = useLive2D && !state.previewNewCharacter,
+                    personalityMode = state.personalityMode,
+                    onOpenPersonalityRgbSheet = { MaxController.openPersonalityRgbSheet() },
                     onOpenAvatarPackSheet = { MaxController.openAvatarPackSheet() },
                     modifier = Modifier
                         .weight(1f)
@@ -481,6 +509,14 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
             }
         }
     }
+
+        RgbEdgeLightingOverlay(
+            settings = state.rgbSettings,
+            haruState = state.haruState,
+            isUiActive = isUiActive,
+            speechAmplitudeProvider = { MaxController.speechAmplitude.value },
+            modifier = Modifier.fillMaxSize()
+        )
 
         if (state.showDeviceControls) {
             DeviceControlScreen(
@@ -535,6 +571,21 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
         )
     }
 
+    if (state.showPersonalityRgbSheet) {
+        PersonalityAndEdgeSheet(
+            personalityMode = state.personalityMode,
+            rgbSettings = state.rgbSettings,
+            onSelectPersonality = { MaxController.setPersonalityMode(it) },
+            onPreviewPersonalityVoice = { MaxController.previewPersonalityVoice(it) },
+            onRgbEnabledChange = { MaxController.setRgbEnabled(it) },
+            onRgbThemeChange = { MaxController.setRgbTheme(it) },
+            onRgbSpeedChange = { MaxController.setRgbSpeed(it) },
+            onRgbBrightnessChange = { MaxController.setRgbBrightness(it) },
+            onRgbThicknessChange = { MaxController.setRgbThicknessDp(it) },
+            onDismiss = { MaxController.closePersonalityRgbSheet() }
+        )
+    }
+
     if (showVoiceSettings) {
         VoiceSettingsSheet(
             settings = state.voiceSettings,
@@ -542,6 +593,10 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
             onSettingsChange = { MaxController.updateVoiceSettings(it) },
             onTestHindi = { MaxController.testHindiVoice() },
             onTestEnglish = { MaxController.testEnglishVoice() },
+            onOpenPersonalityRgb = {
+                showVoiceSettings = false
+                MaxController.openPersonalityRgbSheet()
+            },
             onDismiss = { showVoiceSettings = false }
         )
     }
@@ -552,6 +607,8 @@ private fun AvatarStage(
     haruState: HaruState,
     waving: Boolean,
     useLive2D: Boolean,
+    personalityMode: PersonalityMode = PersonalityMode.SWEET_AND_CARING,
+    onOpenPersonalityRgbSheet: () -> Unit = {},
     onOpenAvatarPackSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -574,6 +631,35 @@ private fun AvatarStage(
                 waving = waving,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+
+        Surface(
+            onClick = onOpenPersonalityRgbSheet,
+            shape = RoundedCornerShape(14.dp),
+            color = MaxSurface.copy(alpha = 0.78f),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(8.dp)
+                .heightIn(min = 48.dp)
+                .testTag("personality_rgb_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Psychology,
+                    contentDescription = stringResource(R.string.cd_personality_rgb),
+                    tint = personalityMode.accentColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "${personalityMode.shortBadge} · RGB",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaxSecondary
+                )
+            }
         }
 
         Surface(
@@ -1413,6 +1499,7 @@ private fun VoiceSettingsSheet(
     onSettingsChange: (MaxVoice.VoiceSettings) -> Unit,
     onTestHindi: () -> Unit,
     onTestEnglish: () -> Unit,
+    onOpenPersonalityRgb: () -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(
@@ -1512,6 +1599,22 @@ private fun VoiceSettingsSheet(
                 ) {
                     Text(stringResource(R.string.voice_test_en))
                 }
+            }
+
+            OutlinedButton(
+                onClick = onOpenPersonalityRgb,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("open_personality_rgb_from_voice")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Psychology,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(stringResource(R.string.btn_open_personality_rgb))
             }
 
             if (BuildConfig.DEBUG) {

@@ -17,7 +17,8 @@ class MaxVoice(
     ctx: Context,
     private val onStart: () -> Unit,
     private val onDone: () -> Unit,
-    private val onReportUpdated: (VoiceAvailabilityReport) -> Unit = {}
+    private val onReportUpdated: (VoiceAvailabilityReport) -> Unit = {},
+    private val onSpeechAmplitude: (Float) -> Unit = {}
 ) : TextToSpeech.OnInitListener {
 
     enum class VoiceLanguagePref(val label: String) {
@@ -87,6 +88,7 @@ class MaxVoice(
                 english = LanguageVoiceStatus(false, false, "", "TTS engine unavailable")
             )
             main.post {
+                onSpeechAmplitude(0f)
                 onReportUpdated(report)
                 onDone()
             }
@@ -98,7 +100,10 @@ class MaxVoice(
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 MaxAvatarBridge.setSpeaking(true)
-                main.post(onStart)
+                main.post {
+                    onSpeechAmplitude(0.45f)
+                    onStart()
+                }
             }
 
             override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
@@ -108,6 +113,7 @@ class MaxVoice(
                     val token = activeText.substring(safeStart, safeEnd)
                     val amp = HaruAnimationProfile.computeSpeechMouthAmplitude(token)
                     MaxAvatarBridge.onSpeechRange(amp)
+                    main.post { onSpeechAmplitude(amp) }
                 }
             }
 
@@ -117,7 +123,10 @@ class MaxVoice(
                     activeUtteranceId = ""
                     activeText = ""
                     MaxAvatarBridge.onSpeechEnded()
-                    main.post(onDone)
+                    main.post {
+                        onSpeechAmplitude(0f)
+                        onDone()
+                    }
                 }
             }
 
@@ -126,8 +135,11 @@ class MaxVoice(
                 activeUtteranceId = ""
                 activeText = ""
                 MaxAvatarBridge.onSpeechEnded()
-                if (!intentionallyStopped) {
-                    main.post(onDone)
+                main.post {
+                    onSpeechAmplitude(0f)
+                    if (!intentionallyStopped) {
+                        onDone()
+                    }
                 }
             }
 
@@ -138,7 +150,10 @@ class MaxVoice(
                 activeUtteranceId = ""
                 activeText = ""
                 MaxAvatarBridge.onSpeechEnded()
-                main.post(onDone)
+                main.post {
+                    onSpeechAmplitude(0f)
+                    onDone()
+                }
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
@@ -146,7 +161,10 @@ class MaxVoice(
                 activeUtteranceId = ""
                 activeText = ""
                 MaxAvatarBridge.onSpeechEnded()
-                main.post(onDone)
+                main.post {
+                    onSpeechAmplitude(0f)
+                    onDone()
+                }
             }
         })
 
@@ -165,6 +183,7 @@ class MaxVoice(
                 activeUtteranceId = ""
                 activeText = ""
                 MaxAvatarBridge.onSpeechEnded()
+                onSpeechAmplitude(0f)
                 onDone()
             }
         }
@@ -272,7 +291,10 @@ class MaxVoice(
             activeUtteranceId = ""
             activeText = ""
             MaxAvatarBridge.onSpeechEnded()
-            main.post(onDone)
+            main.post {
+                onSpeechAmplitude(0f)
+                onDone()
+            }
         }
     }
 
@@ -283,6 +305,7 @@ class MaxVoice(
         activeUtteranceId = ""
         activeText = ""
         MaxAvatarBridge.onSpeechEnded()
+        main.post { onSpeechAmplitude(0f) }
         if (ready) {
             tts.stop()
         }

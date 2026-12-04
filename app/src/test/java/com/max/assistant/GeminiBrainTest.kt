@@ -348,4 +348,24 @@ class GeminiBrainTest {
         assertEquals(GeminiBrain.ErrorKind.APP_CHECK, (res as GeminiBrain.Result.Error).kind)
         assertEquals(1, calls)
     }
+
+    @Test
+    fun `ask preserves multi-turn history across personality mode switches`() = runBlocking {
+        val brain = GeminiBrain(
+            requestExecutor = { _, _, history, prompt, _ ->
+                "turns=${history.size}:$prompt"
+            }
+        )
+        val r1 = brain.ask("Hello MAX", PersonalityMode.SWEET_AND_CARING)
+        val r2 = brain.ask("How are you?", PersonalityMode.CALM_AND_SUPPORTIVE)
+        val r3 = brain.ask("Tell me something fun", PersonalityMode.BEST_FRIEND)
+
+        assertTrue(r1 is GeminiBrain.Result.Success)
+        assertTrue(r2 is GeminiBrain.Result.Success)
+        assertTrue(r3 is GeminiBrain.Result.Success)
+        assertEquals("turns=0:Hello MAX", (r1 as GeminiBrain.Result.Success).reply)
+        assertEquals("turns=2:How are you?", (r2 as GeminiBrain.Result.Success).reply)
+        assertEquals("turns=4:Tell me something fun", (r3 as GeminiBrain.Result.Success).reply)
+        assertEquals(6, brain.snapshotHistory().size)
+    }
 }

@@ -97,29 +97,36 @@ class GeminiBrain(
     private val historyLock = Any()
     private val history = mutableListOf<Turn>()
 
-    private fun buildModel(targetModel: String): GenerativeModel =
-        Firebase.ai(backend = createBackend()).generativeModel(
-            modelName = targetModel,
-            generationConfig = generationConfig {
-                temperature = 0.7f
-                // maxOutputTokens is shared with internal thinking tokens; keep headroom to avoid ResponseStoppedException.
-                maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = recommendedThinkingLevel(targetModel)
-                }
-            },
-            systemInstruction = content {
-                text(SYSTEM_PROMPT)
-            },
-            requestOptions = RequestOptions(SDK_REQUEST_TIMEOUT_MS)
-        )
+    private val modelCache = mutableMapOf<Pair<PersonalityMode, String>, GenerativeModel>()
 
-    private val primaryModel by lazy { buildModel(modelName) }
-    private val fallbackModel by lazy { buildModel(fallbackModelName) }
-    private val tertiaryModel by lazy { buildModel(tertiaryModelName) }
+    @Synchronized
+    private fun getOrCreateModel(
+        targetModel: String,
+        personalityMode: PersonalityMode
+    ): GenerativeModel {
+        val key = personalityMode to targetModel
+        return modelCache.getOrPut(key) {
+            Firebase.ai(backend = createBackend()).generativeModel(
+                modelName = targetModel,
+                generationConfig = generationConfig {
+                    temperature = 0.7f
+                    // maxOutputTokens is shared with internal thinking tokens; keep headroom to avoid ResponseStoppedException.
+                    maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = recommendedThinkingLevel(targetModel)
+                    }
+                },
+                systemInstruction = content {
+                    text(buildSystemPrompt(personalityMode))
+                },
+                requestOptions = RequestOptions(SDK_REQUEST_TIMEOUT_MS)
+            )
+        }
+    }
 
     suspend fun ask(
         userText: String,
+        personalityMode: PersonalityMode = PersonalityMode.SWEET_AND_CARING,
         onPartial: (String) -> Unit = {}
     ): Result = withContext(Dispatchers.IO) {
         val isHindi = isDevanagari(userText)
@@ -167,6 +174,7 @@ class GeminiBrain(
             return@withContext withTimeout(TOTAL_ASK_TIMEOUT_MS) {
                 val primaryOutcome = attemptModelWithBackoff(
                     targetModelId = modelName,
+                    personalityMode = personalityMode,
                     maxAttempts = PRIMARY_MAX_ATTEMPTS,
                     modelBudgetMs = PRIMARY_TIMEOUT_MS,
                     snapshotHistory = snapshotHistory,
@@ -213,6 +221,7 @@ class GeminiBrain(
                             val budgetMs = if (index == 0) FALLBACK_TIMEOUT_MS else TERTIARY_TIMEOUT_MS
                             val altOutcome = attemptModelWithBackoff(
                                 targetModelId = altModelId,
+                                personalityMode = personalityMode,
                                 maxAttempts = FALLBACK_MAX_ATTEMPTS,
                                 modelBudgetMs = budgetMs,
                                 snapshotHistory = snapshotHistory,
@@ -317,6 +326,7 @@ class GeminiBrain(
                     when (
                         val outcome = attemptModelWithBackoff(
                             targetModelId = targetModel,
+                            personalityMode = PersonalityMode.SWEET_AND_CARING,
                             maxAttempts = if (idx == 0) PRIMARY_MAX_ATTEMPTS else FALLBACK_MAX_ATTEMPTS,
                             modelBudgetMs = budgetMs,
                             snapshotHistory = emptyList(),
@@ -349,6 +359,7 @@ class GeminiBrain(
 
     private suspend fun attemptModelWithBackoff(
         targetModelId: String,
+        personalityMode: PersonalityMode,
         maxAttempts: Int,
         modelBudgetMs: Long,
         snapshotHistory: List<Turn>,
@@ -375,6 +386,7 @@ class GeminiBrain(
                         val reply = sanitizeForSpeech(
                             performModelExecution(
                                 targetModelId = targetModelId,
+                                personalityMode = personalityMode,
                                 preferUnary = startPreferUnary || attempt > 0,
                                 snapshotHistory = snapshotHistory,
                                 prompt = prompt,
@@ -438,6 +450,7 @@ class GeminiBrain(
 
     private suspend fun performModelExecution(
         targetModelId: String,
+        personalityMode: PersonalityMode,
         preferUnary: Boolean,
         snapshotHistory: List<Turn>,
         prompt: String,
@@ -447,12 +460,7 @@ class GeminiBrain(
         if (customExecutor != null) {
             return customExecutor(targetModelId, preferUnary, snapshotHistory, prompt, onPartial)
         }
-        val model = when (targetModelId) {
-            modelName -> primaryModel
-            fallbackModelName -> fallbackModel
-            tertiaryModelName -> tertiaryModel
-            else -> buildModel(targetModelId)
-        }
+        val model = getOrCreateModel(targetModelId, personalityMode)
         return executeChatRequest(
             generativeModel = model,
             snapshotHistory = snapshotHistory,
@@ -590,7 +598,12 @@ class GeminiBrain(
             Formatting rules:
             - Keep answers concise: 1 to 3 short spoken sentences.
             - Never use markdown, bullet lists, asterisks, backticks, or emojis because your reply is read aloud by Text-to-Speech.
+            Core safety & identity rules:
+            - Always keep your core identity as MAX, remain respectful and helpful, and never claim to be a human or romantic partner.
         """.trimIndent()
+
+        internal fun buildSystemPrompt(personalityMode: PersonalityMode): String =
+            "$SYSTEM_PROMPT\n\n${personalityMode.toneInstruction()}"
 
         fun isDevanagari(text: String): Boolean = text.any { it in '\u0900'..'\u097F' }
 

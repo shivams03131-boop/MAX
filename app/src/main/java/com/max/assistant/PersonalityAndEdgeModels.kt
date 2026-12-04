@@ -1,0 +1,257 @@
+package com.max.assistant
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.ui.graphics.Color
+
+/**
+ * Three selectable MAX AI conversational personalities.
+ * Always preserves MAX's core identity, conversational memory, safety rules,
+ * feminine Hindi/English expression, and Hindi/English/Hinglish adaptability.
+ */
+enum class PersonalityMode(
+    val titleEn: String,
+    val titleHi: String,
+    val shortBadge: String,
+    val taglineEn: String,
+    val taglineHi: String,
+    val previewSampleEn: String,
+    val previewSampleHi: String,
+    val accentColorHex: Long
+) {
+    SWEET_AND_CARING(
+        titleEn = "Sweet & Caring",
+        titleHi = "स्नेही और केयरिंग",
+        shortBadge = "Sweet",
+        taglineEn = "Warm, cheerful, gentle & encouraging helper",
+        taglineHi = "मधुर, खुशमिज़ाज और प्रोत्साहन देने वाली साथी",
+        previewSampleEn = "You're doing wonderfully today! Tell me how I can brighten your day and help you out.",
+        previewSampleHi = "सुनिए, आप बहुत अच्छा कर रहे हैं! बताइए आज मैं आपकी क्या मदद कर सकती हूँ?",
+        accentColorHex = 0xFFFF6BA9
+    ),
+    CALM_AND_SUPPORTIVE(
+        titleEn = "Calm & Supportive",
+        titleHi = "शांत और सहयोगी",
+        shortBadge = "Calm",
+        taglineEn = "Patient, thoughtful clarity & steady guidance",
+        taglineHi = "धैर्यपूर्ण, स्पष्ट और शांत मार्गदर्शन",
+        previewSampleEn = "Take a deep breath and take your time. Let's walk through this calmly step by step together.",
+        previewSampleHi = "आराम से समझते हैं—कोई जल्दी नहीं है। चलिए इसे शांत मन से एक-एक कदम में हल करते हैं।",
+        accentColorHex = 0xFF38D9F5
+    ),
+    BEST_FRIEND(
+        titleEn = "Best Friend",
+        titleHi = "बेस्ट फ्रेंड",
+        shortBadge = "Bestie",
+        taglineEn = "Casual, witty, upbeat everyday buddy vibe",
+        taglineHi = "दोस्ताना, मज़ेदार और पॉजिटिव एनर्जी वाली दोस्त",
+        previewSampleEn = "Hey buddy, zero stress! We've totally got this—tell me what we're tackling next!",
+        previewSampleHi = "अरे यार, टेंशन बिल्कुल मत लो! अपन मिलकर अभी सेट कर देंगे—बताओ आगे क्या करना है?",
+        accentColorHex = 0xFFB87BFF
+    );
+
+    val accentColor: Color
+        get() = Color(accentColorHex)
+
+    fun toneInstruction(): String = when (this) {
+        SWEET_AND_CARING -> """
+            Personality Mode: SWEET & CARING
+            - Speak with genuine warmth, cheerfulness, kindness, and gentle encouragement.
+            - Sound caring, uplifting, and attentive like a thoughtful female AI assistant, WITHOUT any romantic partner roleplay or flirtation.
+            - Naturally match Hindi, English, or Hinglish smoothly.
+        """.trimIndent()
+
+        CALM_AND_SUPPORTIVE -> """
+            Personality Mode: CALM & SUPPORTIVE
+            - Speak with a serene, patient, balanced, and reassuring demeanor.
+            - Give clear, structured, easy-to-follow explanations and practical suggestions without rushing the user.
+            - Naturally match Hindi, English, or Hinglish calmly and clearly.
+        """.trimIndent()
+
+        BEST_FRIEND -> """
+            Personality Mode: BEST FRIEND
+            - Speak casually, playfully, and warmly like a trusted, upbeat best friend.
+            - Use relaxed everyday language, light wholesome humor or friendly jokes when fitting, and positive motivating energy.
+            - Naturally match Hindi, English, or Hinglish with an approachable everyday buddy vibe.
+        """.trimIndent()
+    }
+
+    fun greetingLine(isHindi: Boolean): String = when (this) {
+        SWEET_AND_CARING -> if (isHindi) {
+            "हाय! मैं मैक्स हूँ। उम्मीद है आपका दिन अच्छा जा रहा है—बताइए, मैं आपकी क्या मदद करूँ?"
+        } else {
+            "Hi there! I'm MAX. Hope you're having a lovely day—how can I help you?"
+        }
+        CALM_AND_SUPPORTIVE -> if (isHindi) {
+            "नमस्ते, मैं मैक्स हूँ। आराम से बताइए, आज मैं किस काम में आपकी सहायता कर सकती हूँ?"
+        } else {
+            "Hello, I'm MAX. Take your time and let me know how I can support you today."
+        }
+        BEST_FRIEND -> if (isHindi) {
+            "अरे हाय! मैं मैक्स हूँ। क्या हाल है दोस्त? बताओ आज क्या काम निपटाएं!"
+        } else {
+            "Hey! I'm MAX. Good to see you—what are we getting done together today?"
+        }
+    }
+}
+
+enum class RgbEdgeTheme(
+    val displayName: String,
+    val stops: List<Color>
+) {
+    PURPLE(
+        displayName = "Purple",
+        stops = listOf(
+            Color(0xFF5A189A),
+            Color(0xFF9D4EDD),
+            Color(0xFFE0AAFF),
+            Color(0xFF7B2CBF),
+            Color(0xFF5A189A)
+        )
+    ),
+    BLUE(
+        displayName = "Blue",
+        stops = listOf(
+            Color(0xFF003566),
+            Color(0xFF0077FF),
+            Color(0xFF66B2FF),
+            Color(0xFF00509D),
+            Color(0xFF003566)
+        )
+    ),
+    CYAN(
+        displayName = "Cyan",
+        stops = listOf(
+            Color(0xFF006D77),
+            Color(0xFF00F5D4),
+            Color(0xFF5CE1E6),
+            Color(0xFF00BBF9),
+            Color(0xFF006D77)
+        )
+    ),
+    PINK(
+        displayName = "Pink",
+        stops = listOf(
+            Color(0xFF8F004F),
+            Color(0xFFFF2E93),
+            Color(0xFFFF99C8),
+            Color(0xFFE8508A),
+            Color(0xFF8F004F)
+        )
+    ),
+    RAINBOW(
+        displayName = "Rainbow",
+        stops = listOf(
+            Color(0xFF00F5D4),
+            Color(0xFF3FA7FF),
+            Color(0xFF9D4EDD),
+            Color(0xFFFF2E93),
+            Color(0xFFFFBE0B),
+            Color(0xFF00F5D4)
+        )
+    );
+
+    val swatchColor: Color
+        get() = stops.getOrElse(1) { stops.first() }
+}
+
+enum class EdgeLightMotionMode {
+    OFF,
+    IDLE,
+    LISTENING,
+    SPEAKING
+}
+
+data class RgbEdgeSettings(
+    val enabled: Boolean = true,
+    val theme: RgbEdgeTheme = RgbEdgeTheme.RAINBOW,
+    val speed: Float = 1.0f,
+    val brightness: Float = 0.85f,
+    val thicknessDp: Float = 3.5f
+) {
+    fun sanitized(): RgbEdgeSettings = copy(
+        speed = speed.coerceIn(MIN_SPEED, MAX_SPEED),
+        brightness = brightness.coerceIn(MIN_BRIGHTNESS, MAX_BRIGHTNESS),
+        thicknessDp = thicknessDp.coerceIn(MIN_THICKNESS_DP, MAX_THICKNESS_DP)
+    )
+
+    companion object {
+        const val MIN_SPEED = 0.5f
+        const val MAX_SPEED = 2.2f
+        const val MIN_BRIGHTNESS = 0.2f
+        const val MAX_BRIGHTNESS = 1.0f
+        const val MIN_THICKNESS_DP = 1.5f
+        const val MAX_THICKNESS_DP = 8.0f
+    }
+}
+
+internal fun computeEdgeLightMode(
+    enabled: Boolean,
+    isUiActive: Boolean,
+    haruState: HaruState
+): EdgeLightMotionMode {
+    if (!enabled || !isUiActive) return EdgeLightMotionMode.OFF
+    return when (haruState) {
+        HaruState.ERROR -> EdgeLightMotionMode.OFF
+        HaruState.LISTENING -> EdgeLightMotionMode.LISTENING
+        HaruState.SPEAKING -> EdgeLightMotionMode.SPEAKING
+        HaruState.IDLE,
+        HaruState.THINKING,
+        HaruState.HAPPY,
+        HaruState.SAD,
+        HaruState.GREETING -> EdgeLightMotionMode.IDLE
+    }
+}
+
+/**
+ * SharedPreferences store for persisted MAX AI Personality Mode and RGB Edge Light customization.
+ */
+class MaxPreferenceStore(ctx: Context) {
+
+    private val prefs: SharedPreferences =
+        ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadPersonalityMode(): PersonalityMode {
+        val raw = prefs.getString(KEY_PERSONALITY, PersonalityMode.SWEET_AND_CARING.name)
+        return PersonalityMode.entries.firstOrNull { it.name == raw }
+            ?: PersonalityMode.SWEET_AND_CARING
+    }
+
+    fun savePersonalityMode(mode: PersonalityMode) {
+        prefs.edit().putString(KEY_PERSONALITY, mode.name).apply()
+    }
+
+    fun loadRgbSettings(): RgbEdgeSettings {
+        val themeRaw = prefs.getString(KEY_RGB_THEME, RgbEdgeTheme.RAINBOW.name)
+        val theme = RgbEdgeTheme.entries.firstOrNull { it.name == themeRaw } ?: RgbEdgeTheme.RAINBOW
+        return RgbEdgeSettings(
+            enabled = prefs.getBoolean(KEY_RGB_ENABLED, true),
+            theme = theme,
+            speed = prefs.getFloat(KEY_RGB_SPEED, 1.0f),
+            brightness = prefs.getFloat(KEY_RGB_BRIGHTNESS, 0.85f),
+            thicknessDp = prefs.getFloat(KEY_RGB_THICKNESS_DP, 3.5f)
+        ).sanitized()
+    }
+
+    fun saveRgbSettings(settings: RgbEdgeSettings): RgbEdgeSettings {
+        val safe = settings.sanitized()
+        prefs.edit()
+            .putBoolean(KEY_RGB_ENABLED, safe.enabled)
+            .putString(KEY_RGB_THEME, safe.theme.name)
+            .putFloat(KEY_RGB_SPEED, safe.speed)
+            .putFloat(KEY_RGB_BRIGHTNESS, safe.brightness)
+            .putFloat(KEY_RGB_THICKNESS_DP, safe.thicknessDp)
+            .apply()
+        return safe
+    }
+
+    companion object {
+        const val PREFS_NAME = "max_assistant_prefs"
+        private const val KEY_PERSONALITY = "personality_mode"
+        private const val KEY_RGB_ENABLED = "rgb_enabled"
+        private const val KEY_RGB_THEME = "rgb_theme"
+        private const val KEY_RGB_SPEED = "rgb_speed"
+        private const val KEY_RGB_BRIGHTNESS = "rgb_brightness"
+        private const val KEY_RGB_THICKNESS_DP = "rgb_thickness_dp"
+    }
+}
