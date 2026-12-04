@@ -45,7 +45,7 @@ object BackgroundLaunchPolicy {
         val notificationsAllowed: Boolean
     )
 
-    private val installed = AtomicBoolean(false)
+    private var registeredApp: java.lang.ref.WeakReference<Application>? = null
     private val hasObservedActivity = AtomicBoolean(false)
     private val startedActivityCount = AtomicInteger(0)
     private val resumedActivityCount = AtomicInteger(0)
@@ -83,15 +83,23 @@ object BackgroundLaunchPolicy {
         override fun onActivityDestroyed(activity: Activity) {}
     }
 
+    @Synchronized
     fun install(application: Application) {
-        if (installed.compareAndSet(false, true)) {
-            application.registerActivityLifecycleCallbacks(lifecycleCallbacks)
-        }
+        if (registeredApp?.get() === application) return
+        registeredApp?.get()?.unregisterActivityLifecycleCallbacks(lifecycleCallbacks)
+        registeredApp = java.lang.ref.WeakReference(application)
+        hasObservedActivity.set(false)
+        startedActivityCount.set(0)
+        resumedActivityCount.set(0)
+        application.registerActivityLifecycleCallbacks(lifecycleCallbacks)
     }
 
+    @Synchronized
     internal fun resetForTesting() {
         overrideForegroundForTesting = null
         overrideSdkIntForTesting = null
+        registeredApp?.get()?.unregisterActivityLifecycleCallbacks(lifecycleCallbacks)
+        registeredApp = null
         hasObservedActivity.set(false)
         startedActivityCount.set(0)
         resumedActivityCount.set(0)
@@ -167,6 +175,31 @@ object BackgroundLaunchPolicy {
             inForeground = false,
             reason = "Android ${androidVersionLabel(sdkInt)} permits background activity launch prior to Android 10"
         )
+    }
+
+    /**
+     * Android 12+ (API 31+) restricts starting foreground services from background, and Android 14+ (API 34+)
+     * blocks while-in-use microphone access if a microphone FGS is started without a visible foreground Activity.
+     * MAX only starts ListenService when an Activity is visibly in foreground (or pre-API 31 on user action).
+     */
+    fun canStartMicrophoneForegroundService(
+        ctx: Context,
+        sdkInt: Int = overrideSdkIntForTesting ?: Build.VERSION.SDK_INT
+    ): Boolean {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return if (sdkInt >= Build.VERSION_CODES.S) {
+            overrideForegroundForTesting ?: (
+                resumedActivityCount.get() > 0 ||
+                    startedActivityCount.get() > 0 ||
+                    ctx is Activity
+                )
+        } else {
+            true
+        }
     }
 
     fun areNotificationsEnabled(ctx: Context): Boolean {

@@ -98,6 +98,8 @@ object MaxController {
     private var speaking = false
     private var manual = false
     private var awaitingCommand = false
+    private var awaitingCommandSinceMs = 0L
+    private var attachedListenService: ListenService? = null
     private var postSpeechEmotion: HaruState = HaruState.IDLE
     private var emotionResetJob: Job? = null
     private var waveJob: Job? = null
@@ -210,19 +212,59 @@ object MaxController {
         )
     }
 
+    fun attachListenService(service: ListenService) {
+        attachedListenService = service
+        if (ready) {
+            speech.updateContext(service, restartIfActive = false)
+        }
+    }
+
+    fun detachListenService(service: ListenService) {
+        if (attachedListenService === service) {
+            attachedListenService = null
+            if (ready) {
+                speech.updateContext(app, restartIfActive = false)
+            }
+        }
+    }
+
+    fun onAppVisibilityChanged(
+        inForeground: Boolean,
+        ctx: Context = if (ready) app else throw IllegalStateException()
+    ) {
+        if (!ready) return
+        if (inForeground) {
+            refreshDeviceStates(ctx)
+        }
+        ensureBackgroundListeningAlive()
+    }
+
+    fun ensureBackgroundListeningAlive() {
+        if (!ready) return
+        val state = _uiState.value
+        if (!state.conversationOn) return
+        if (awaitingCommand && (System.currentTimeMillis() - awaitingCommandSinceMs) > AWAITING_COMMAND_TIMEOUT_MS) {
+            awaitingCommand = false
+        }
+        if (!speaking && !state.isLoadingAi && !speech.isCurrentlyListening() && relistenJob?.isActive != true) {
+            relisten(150L)
+        }
+    }
+
     internal fun handleSpeechErrorInfo(info: SpeechListener.SpeechErrorInfo) {
         val state = _uiState.value
-        if (info.isPermissionError) {
+        if (info.isPermissionError || info.isServiceUnavailable) {
             consecutiveSpeechErrors = 0
+            if (state.conversationOn && ready) {
+                ListenService.stop(app)
+            }
             _uiState.update {
                 it.copy(
+                    conversationOn = false,
                     haruState = HaruState.ERROR,
                     errorMessage = info.message,
                     canRetrySpeech = false
                 )
-            }
-            if (state.conversationOn && ready) {
-                ListenService.stop(app)
             }
             return
         }
@@ -234,20 +276,44 @@ object MaxController {
                 if (!speaking && !state.isLoadingAi) {
                     _uiState.update { it.copy(haruState = HaruState.IDLE, errorMessage = null, canRetrySpeech = false) }
                 }
+                if (ready) {
+                    ListenService.updateNotification(app, ListenService.currentSubtitle(app))
+                }
                 relisten(SILENCE_RELISTEN_DELAY_MS)
                 return
             }
 
             if (info.isRetryable) {
                 consecutiveSpeechErrors++
+                val exponential = (1000L shl (consecutiveSpeechErrors - 1).coerceAtMost(3)).coerceAtMost(8000L)
                 if (consecutiveSpeechErrors <= MAX_REAL_ERROR_RETRIES) {
-                    val backoff = (1000L shl (consecutiveSpeechErrors - 1).coerceAtMost(3)).coerceAtMost(8000L)
+                    val backoff = maxOf(info.suggestedBackoffMs, exponential)
                     if (!speaking) {
-                        _uiState.update { it.copy(haruState = HaruState.IDLE, errorMessage = null) }
+                        _uiState.update {
+                            it.copy(
+                                haruState = HaruState.IDLE,
+                                errorMessage = null,
+                                canRetrySpeech = false
+                            )
+                        }
                     }
                     relisten(backoff)
                     return
                 }
+                // After repeated transient contention (e.g., YouTube/Chrome holding audio focus or offline),
+                // surface status in notification/UI AND keep periodic recovery probes alive while Always-Listen is on.
+                _uiState.update {
+                    it.copy(
+                        haruState = HaruState.ERROR,
+                        errorMessage = info.message,
+                        canRetrySpeech = true
+                    )
+                }
+                if (ready) {
+                    ListenService.updateNotification(app, ListenService.currentSubtitle(app))
+                }
+                relisten(RECOVERY_RELISTEN_DELAY_MS)
+                return
             }
 
             _uiState.update {
@@ -256,6 +322,9 @@ object MaxController {
                     errorMessage = info.message,
                     canRetrySpeech = info.isRetryable
                 )
+            }
+            if (ready) {
+                ListenService.updateNotification(app, ListenService.currentSubtitle(app))
             }
         } else if (!speaking) {
             _uiState.update {
@@ -322,7 +391,7 @@ object MaxController {
         relistenJob = scope.launch {
             delay(delayMs)
             val state = _uiState.value
-            if (state.conversationOn && !speaking && !state.isLoadingAi) {
+            if (state.conversationOn && !speaking && !state.isLoadingAi && !speech.isCurrentlyListening()) {
                 speech.start()
             }
         }
@@ -380,7 +449,6 @@ object MaxController {
 
     fun setConversation(on: Boolean) {
         if (!ready) return
-        val wasOn = _uiState.value.conversationOn
         relistenJob?.cancel()
         _uiState.update {
             it.copy(
@@ -390,11 +458,12 @@ object MaxController {
             )
         }
         awaitingCommand = false
+        awaitingCommandSinceMs = 0L
         manual = false
         consecutiveSpeechErrors = 0
         if (on) {
             ListenService.updateNotification(app, ListenService.currentSubtitle(app))
-            if (!wasOn || !speaking) {
+            if (!speaking && !speech.isCurrentlyListening()) {
                 speech.start()
             }
         } else {
@@ -1105,6 +1174,7 @@ object MaxController {
                 }
                 WakeAction.WAKE_AND_LISTEN -> {
                     awaitingCommand = true
+                    awaitingCommandSinceMs = System.currentTimeMillis()
                     _uiState.update { it.copy(heard = text) }
                     wave()
                     postSpeechEmotion = HaruState.LISTENING
@@ -1414,12 +1484,18 @@ object MaxController {
     }
 
     private fun say(text: String) {
+        if (ready) {
+            relistenJob?.cancel()
+            speech.stop()
+        }
         _uiState.update { it.copy(reply = text) }
         voice.speak(text)
     }
 
     private const val DUPLICATE_WINDOW_MS = 5000L
-    private const val SILENCE_RELISTEN_DELAY_MS = 450L
+    private const val SILENCE_RELISTEN_DELAY_MS = 650L
+    private const val RECOVERY_RELISTEN_DELAY_MS = 15_000L
+    private const val AWAITING_COMMAND_TIMEOUT_MS = 15_000L
     internal const val MAX_REAL_ERROR_RETRIES = 6
 
     internal fun normalizeForDedup(text: String): String =

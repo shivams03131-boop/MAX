@@ -69,6 +69,8 @@ class MaxVoice(
     @Volatile
     private var intentionallyStopped: Boolean = false
 
+    private var ttsWatchdogRunnable: Runnable? = null
+
     private var cachedHindiVoice: Voice? = null
     private var cachedEnglishVoice: Voice? = null
 
@@ -77,6 +79,7 @@ class MaxVoice(
         initFailed = !ready
         if (!ready) {
             pendingText = null
+            cancelTtsWatchdog()
             MaxAvatarBridge.onSpeechEnded()
             report = VoiceAvailabilityReport(
                 ready = false,
@@ -110,12 +113,18 @@ class MaxVoice(
 
             override fun onDone(utteranceId: String?) {
                 if (utteranceId == activeUtteranceId || activeUtteranceId.isEmpty()) {
+                    cancelTtsWatchdog()
+                    activeUtteranceId = ""
+                    activeText = ""
                     MaxAvatarBridge.onSpeechEnded()
                     main.post(onDone)
                 }
             }
 
             override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                cancelTtsWatchdog()
+                activeUtteranceId = ""
+                activeText = ""
                 MaxAvatarBridge.onSpeechEnded()
                 if (!intentionallyStopped) {
                     main.post(onDone)
@@ -125,11 +134,17 @@ class MaxVoice(
             @Deprecated("Deprecated in Java")
             @Suppress("OVERRIDE_DEPRECATION")
             override fun onError(utteranceId: String?) {
+                cancelTtsWatchdog()
+                activeUtteranceId = ""
+                activeText = ""
                 MaxAvatarBridge.onSpeechEnded()
                 main.post(onDone)
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
+                cancelTtsWatchdog()
+                activeUtteranceId = ""
+                activeText = ""
                 MaxAvatarBridge.onSpeechEnded()
                 main.post(onDone)
             }
@@ -140,6 +155,26 @@ class MaxVoice(
             pendingText = null
             speak(queued)
         }
+    }
+
+    private fun armTtsWatchdog(uid: String, cleanText: String) {
+        cancelTtsWatchdog()
+        val timeoutMs = (cleanText.length * 160L).coerceIn(10_000L, 35_000L)
+        val task = Runnable {
+            if (activeUtteranceId == uid && !intentionallyStopped) {
+                activeUtteranceId = ""
+                activeText = ""
+                MaxAvatarBridge.onSpeechEnded()
+                onDone()
+            }
+        }
+        ttsWatchdogRunnable = task
+        main.postDelayed(task, timeoutMs)
+    }
+
+    private fun cancelTtsWatchdog() {
+        ttsWatchdogRunnable?.let { main.removeCallbacks(it) }
+        ttsWatchdogRunnable = null
     }
 
     fun getSettings(): VoiceSettings = settings
@@ -230,8 +265,11 @@ class MaxVoice(
         intentionallyStopped = false
         activeUtteranceId = uid
         activeText = clean
+        armTtsWatchdog(uid, clean)
         val status = tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uid)
         if (status != TextToSpeech.SUCCESS) {
+            cancelTtsWatchdog()
+            activeUtteranceId = ""
             activeText = ""
             MaxAvatarBridge.onSpeechEnded()
             main.post(onDone)
@@ -240,6 +278,8 @@ class MaxVoice(
 
     fun stop() {
         intentionallyStopped = true
+        pendingText = null
+        cancelTtsWatchdog()
         activeUtteranceId = ""
         activeText = ""
         MaxAvatarBridge.onSpeechEnded()

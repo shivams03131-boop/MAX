@@ -122,17 +122,25 @@ class MainActivity : ComponentActivity() {
         if (USE_LIVE2D) {
             LAppMinimumDelegate.getInstance().onStart(this)
         }
+        MaxController.init(this)
+        MaxController.onAppVisibilityChanged(inForeground = true, ctx = this)
     }
 
     override fun onResume() {
         super.onResume()
         Live2DHost.view?.onResume()
         MaxController.init(this)
+        MaxController.onAppVisibilityChanged(inForeground = true, ctx = this)
     }
 
     override fun onPause() {
         Live2DHost.view?.onPause()
         super.onPause()
+    }
+
+    override fun onStop() {
+        MaxController.onAppVisibilityChanged(inForeground = false, ctx = this)
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -174,9 +182,11 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
     }
 
     val micPermForAlwaysListen = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
             startForegroundVoiceSafely()
         } else {
             MaxController.notifyMicPermissionMissing()
@@ -243,12 +253,27 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
         if (state.conversationOn) {
             ListenService.stop(ctx)
         } else {
-            val hasMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-            if (hasMic) {
+            val missing = buildList {
+                if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.RECORD_AUDIO)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            if (missing.isEmpty()) {
+                startForegroundVoiceSafely()
+            } else if (missing.size == 1 && missing.first() == Manifest.permission.POST_NOTIFICATIONS &&
+                ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            ) {
+                // Start the foreground listening service while MAX is foregrounded, and ask for POST_NOTIFICATIONS
+                // alongside it so status controls and BAL notifications can be shown cleanly.
+                micPermForAlwaysListen.launch(missing.toTypedArray())
                 startForegroundVoiceSafely()
             } else {
-                micPermForAlwaysListen.launch(Manifest.permission.RECORD_AUDIO)
+                micPermForAlwaysListen.launch(missing.toTypedArray())
             }
         }
     }

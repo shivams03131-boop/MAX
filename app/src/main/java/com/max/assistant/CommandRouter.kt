@@ -748,11 +748,17 @@ object CommandRouter {
             .trim()
         val patterns = listOf(
             Regex("^(.+?)\\s+(?:खोलो|खोल दो|खोलिए|खोल दीजिए|खोलना है|खोल|चलाओ|चला दो|चालू करो|चालू कर दो|ओपन करो|ओपन कर दो|ओपन|स्टार्ट करो|स्टार्ट|kholo|khol do|kholiye|khol|chala do|chalao|chalu karo|open karo|open kar do|open करो|open कर दो|start karo|start करो|launch karo|launch करो|on karo)$"),
-            Regex("^(?:open|launch|start|खोलो|खोलिए|खोल दो|चलाओ)\\s+(.+)$")
+            Regex("^(?:open|launch|start|खोलो|खोलिए|खोल दो|चलाओ)\\s+(.+)$"),
+            Regex("^([\\p{L}\\p{N}&+'._-]+(?:\\s+[\\p{L}\\p{N}&+'._-]+){0,2})\\s+(?:open|launch|start)$")
         )
-        for (p in patterns) {
+        for ((index, p) in patterns.withIndex()) {
             val rawMatch = p.find(cleanedInput)?.groupValues?.getOrNull(1)?.trim()
             if (!rawMatch.isNullOrBlank()) {
+                if (index == 2 && Regex("^(?:is|are|was|were|will|can|could|would|should|did|do|does|what|when|where|why|how)\\b")
+                        .containsMatchIn(rawMatch)
+                ) {
+                    continue
+                }
                 val stripped = UniversalAppLauncher.cleanSpokenAppName(rawMatch)
                 if (stripped.isNotBlank()) return stripped
             }

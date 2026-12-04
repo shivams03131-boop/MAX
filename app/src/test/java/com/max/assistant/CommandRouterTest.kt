@@ -65,6 +65,9 @@ class CommandRouterTest {
         assertEquals("chrome", CommandRouter.extractAppToOpen("chrome open karo"))
         assertEquals("यूट्यूब", CommandRouter.extractAppToOpen("यूट्यूब खोलो"))
         assertEquals("spotify", CommandRouter.extractAppToOpen("open spotify"))
+        assertEquals("youtube", CommandRouter.extractAppToOpen("youtube open please"))
+        assertEquals("google maps", CommandRouter.extractAppToOpen("google maps launch"))
+        assertNull(CommandRouter.extractAppToOpen("is the store open"))
     }
 
     @Test

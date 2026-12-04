@@ -49,8 +49,8 @@
 
     <string name="bg_listening_active_wake">बैकग्राउंड में सक्रिय: "Hey MAX" / "Hello MAX" सुन रही है ("Stop MAX" से बंद करें)</string>
     <string name="bg_listening_active_direct">बैकग्राउंड में सक्रिय: सीधे कमांड सुन रही है</string>
-    <string name="battery_opt_title">बैकग्राउंड बैटरी सेटिंग सुझाव</string>
-    <string name="battery_opt_desc">कुछ Android फ़ोनों में बैटरी ऑप्टिमाइज़ेशन बैकग्राउंड माइक सेवा को रोक सकता है।</string>
+    <string name="battery_opt_title">बैकग्राउंड बैटरी सेटिंग (वैकल्पिक)</string>
+    <string name="battery_opt_desc">कुछ Android फ़ोनों में बैटरी ऑप्टिमाइज़ेशन लंबे बैकग्राउंड लिसनिंग को सीमित कर सकता है; यह Android के माइक या बैकग्राउंड लॉन्च नियमों को बायपास नहीं करता।</string>
     <string name="btn_battery_settings">Battery Settings</string>
 
     <string name="voice_settings_title">Voice Settings / आवाज़ सेटिंग्स</string>
