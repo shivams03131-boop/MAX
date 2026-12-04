@@ -188,10 +188,13 @@ object UniversalAppLauncher {
     }
 
     /**
-     * Discovers installed launchable apps (plus INFO-only, disabled, and secondary-profile entries)
+     * Discovers installed launchable apps and refreshes the central AppLaunchManager registry
      * across Android 8.0 (API 26) through Android 16+ while respecting Android 11+ <queries> rules.
      */
-    fun discoverLaunchableApps(ctx: Context): List<InstalledAppInfo> {
+    fun discoverLaunchableApps(ctx: Context): List<InstalledAppInfo> =
+        AppLaunchManager.refreshRegistry(ctx)
+
+    internal fun queryRawLaunchableApps(ctx: Context): List<InstalledAppInfo> {
         val pm = ctx.packageManager
         val discovered = LinkedHashMap<String, InstalledAppInfo>()
 
@@ -332,18 +335,8 @@ object UniversalAppLauncher {
     fun listLaunchableAppsSorted(
         ctx: Context,
         includeDisabled: Boolean = true
-    ): List<InstalledAppInfo> {
-        val raw = discoverLaunchableApps(ctx)
-        val byPackage = LinkedHashMap<String, InstalledAppInfo>()
-        for (app in raw) {
-            if (!includeDisabled && !app.isEnabled) continue
-            val existing = byPackage[app.packageName]
-            if (existing == null || (!existing.hasLauncherActivity && app.hasLauncherActivity)) {
-                byPackage[app.packageName] = app
-            }
-        }
-        return byPackage.values.sortedBy { it.displayLabel.lowercase() }
-    }
+    ): List<InstalledAppInfo> =
+        AppLaunchManager.listLaunchableAppsSorted(ctx, includeDisabled)
 
     /**
      * Searches actual installed launchable apps matching [query] across Hindi, English, and Hinglish.
@@ -400,17 +393,8 @@ object UniversalAppLauncher {
         return launchInstalledApp(ctx, info, isHindi)
     }
 
-    internal fun launchInstalledApp(
-        ctx: Context,
-        app: InstalledAppInfo,
-        isHindi: Boolean = true
-    ): LaunchOutcome {
-        if (!app.isEnabled) {
-            return LaunchOutcome.Disabled(app.displayLabel)
-        }
-
-        val pm = ctx.packageManager
-        val launchIntent = safeGetLaunchIntentForPackage(pm, app.packageName)
+    internal fun buildLaunchIntentForApp(pm: PackageManager, app: InstalledAppInfo): Intent? {
+        return safeGetLaunchIntentForPackage(pm, app.packageName)
             ?: if (app.hasLauncherActivity && app.activityName.isNotBlank()) {
                 Intent(Intent.ACTION_MAIN)
                     .addCategory(Intent.CATEGORY_LAUNCHER)
@@ -418,121 +402,14 @@ object UniversalAppLauncher {
             } else {
                 null
             }
-
-        // Secondary profile (e.g., Work Profile / Android 15+ Private Space) uses LauncherApps
-        if (app.userHandle != null && app.userHandle != Process.myUserHandle()) {
-            when (val eligibility = BackgroundLaunchPolicy.evaluateLaunchEligibility(ctx)) {
-                is BackgroundLaunchPolicy.LaunchEligibility.BlockedByLockScreen -> {
-                    return LaunchOutcome.BlockedByBackgroundRestriction(
-                        appLabel = app.displayLabel,
-                        packageName = app.packageName,
-                        notificationPosted = false,
-                        isLockScreen = true,
-                        reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
-                    )
-                }
-                is BackgroundLaunchPolicy.LaunchEligibility.BlockedByBackgroundRestriction -> {
-                    val fallbackPosted = if (launchIntent != null && isIntentResolvable(pm, launchIntent)) {
-                        BackgroundLaunchPolicy.postLaunchActionNotification(
-                            ctx = ctx,
-                            appLabel = app.displayLabel,
-                            packageName = app.packageName,
-                            launchIntent = launchIntent,
-                            isHindi = isHindi,
-                            isLockScreen = false
-                        ).posted
-                    } else {
-                        false
-                    }
-                    return LaunchOutcome.BlockedByBackgroundRestriction(
-                        appLabel = app.displayLabel,
-                        packageName = app.packageName,
-                        notificationPosted = fallbackPosted,
-                        isLockScreen = false,
-                        reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
-                    )
-                }
-                is BackgroundLaunchPolicy.LaunchEligibility.Allowed -> {
-                    return if (startViaLauncherApps(ctx, app.packageName, app.activityName, app.userHandle)) {
-                        LaunchOutcome.Launched(app.displayLabel, app.packageName)
-                    } else {
-                        LaunchOutcome.LaunchFailed(app.displayLabel)
-                    }
-                }
-            }
-        }
-
-        val resolvableLaunchIntent = launchIntent?.takeIf { isIntentResolvable(pm, it) }
-        val launcherAppsComponentReady = app.hasLauncherActivity &&
-            app.activityName.isNotBlank() &&
-            isLauncherAppsActivityEnabled(ctx, app.packageName, app.activityName, Process.myUserHandle())
-
-        if (resolvableLaunchIntent == null && !launcherAppsComponentReady) {
-            Log.w(TAG, "No resolvable launcher activity for ${app.packageName}")
-            return LaunchOutcome.NoLauncherActivity(app.displayLabel)
-        }
-
-        val notificationIntent = resolvableLaunchIntent ?: Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-            .setClassName(app.packageName, app.activityName)
-        notificationIntent.addFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP
-        )
-
-        when (val eligibility = BackgroundLaunchPolicy.evaluateLaunchEligibility(ctx)) {
-            is BackgroundLaunchPolicy.LaunchEligibility.BlockedByLockScreen -> {
-                val fallback = if (resolvableLaunchIntent != null) {
-                    BackgroundLaunchPolicy.postLaunchActionNotification(
-                        ctx = ctx,
-                        appLabel = app.displayLabel,
-                        packageName = app.packageName,
-                        launchIntent = notificationIntent,
-                        isHindi = isHindi,
-                        isLockScreen = true
-                    )
-                } else {
-                    BackgroundLaunchPolicy.NotificationFallbackResult(posted = false, notificationsAllowed = false)
-                }
-                return LaunchOutcome.BlockedByBackgroundRestriction(
-                    appLabel = app.displayLabel,
-                    packageName = app.packageName,
-                    notificationPosted = fallback.posted,
-                    isLockScreen = true,
-                    reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
-                )
-            }
-            is BackgroundLaunchPolicy.LaunchEligibility.BlockedByBackgroundRestriction -> {
-                val fallback = BackgroundLaunchPolicy.postLaunchActionNotification(
-                    ctx = ctx,
-                    appLabel = app.displayLabel,
-                    packageName = app.packageName,
-                    launchIntent = notificationIntent,
-                    isHindi = isHindi,
-                    isLockScreen = false
-                )
-                return LaunchOutcome.BlockedByBackgroundRestriction(
-                    appLabel = app.displayLabel,
-                    packageName = app.packageName,
-                    notificationPosted = fallback.posted,
-                    isLockScreen = false,
-                    reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
-                )
-            }
-            is BackgroundLaunchPolicy.LaunchEligibility.Allowed -> {
-                if (resolvableLaunchIntent != null && startActivitySafely(ctx, notificationIntent)) {
-                    return LaunchOutcome.Launched(app.displayLabel, app.packageName)
-                }
-                if (app.hasLauncherActivity && app.activityName.isNotBlank() &&
-                    startViaLauncherApps(ctx, app.packageName, app.activityName, Process.myUserHandle())
-                ) {
-                    return LaunchOutcome.Launched(app.displayLabel, app.packageName)
-                }
-                return LaunchOutcome.LaunchFailed(app.displayLabel)
-            }
-        }
     }
+
+    internal fun launchInstalledApp(
+        ctx: Context,
+        app: InstalledAppInfo,
+        isHindi: Boolean = true
+    ): LaunchOutcome =
+        AppLaunchManager.launchInstalledApp(ctx, app, isHindi)
 
     internal fun matchApps(rawQuery: String, installedApps: List<InstalledAppInfo>): MatchDecision {
         val cleaned = cleanSpokenAppName(rawQuery)
@@ -590,7 +467,9 @@ object UniversalAppLauncher {
 
     private fun buildQueryVariants(cleaned: String): List<String> {
         val lower = cleaned.lowercase()
-        val alias = HINDI_ENGLISH_ALIASES[lower]
+        val withoutArticle = lower.replace(Regex("^(?:the|my|a|an)\\s+"), "").trim()
+            .takeIf { it.isNotBlank() && it != lower }
+        val alias = HINDI_ENGLISH_ALIASES[lower] ?: withoutArticle?.let { HINDI_ENGLISH_ALIASES[it] }
         val transliterated = if (hasDevanagari(lower)) devanagariToLatin(lower) else null
         val diphthongVariants = if (transliterated != null && transliterated.contains(Regex("a+i"))) {
             listOf(
@@ -600,7 +479,7 @@ object UniversalAppLauncher {
         } else {
             emptyList()
         }
-        val vendorStripped = (listOfNotNull(lower, alias, transliterated) + diphthongVariants)
+        val vendorStripped = (listOfNotNull(lower, withoutArticle, alias, transliterated) + diphthongVariants)
             .mapNotNull { candidate ->
                 when {
                     candidate.startsWith("google ") && candidate.length > 7 ->
@@ -610,7 +489,7 @@ object UniversalAppLauncher {
                     else -> null
                 }
             }
-        return (listOfNotNull(lower, alias, transliterated) + diphthongVariants + vendorStripped)
+        return (listOfNotNull(lower, withoutArticle, alias, transliterated) + diphthongVariants + vendorStripped)
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
@@ -913,50 +792,19 @@ object UniversalAppLauncher {
         if (!isIntentResolvable(pm, intent)) {
             return LaunchOutcome.NotInstalled(spokenLabel)
         }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val pkg = intent.component?.packageName ?: normalizedTarget
-        return when (val eligibility = BackgroundLaunchPolicy.evaluateLaunchEligibility(ctx)) {
-            is BackgroundLaunchPolicy.LaunchEligibility.BlockedByLockScreen -> {
-                val fallback = BackgroundLaunchPolicy.postLaunchActionNotification(
-                    ctx = ctx,
-                    appLabel = label,
-                    packageName = pkg,
-                    launchIntent = intent,
-                    isHindi = isHindi,
-                    isLockScreen = true
-                )
-                LaunchOutcome.BlockedByBackgroundRestriction(
-                    appLabel = label,
-                    packageName = pkg,
-                    notificationPosted = fallback.posted,
-                    isLockScreen = true,
-                    reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
-                )
-            }
-            is BackgroundLaunchPolicy.LaunchEligibility.BlockedByBackgroundRestriction -> {
-                val fallback = BackgroundLaunchPolicy.postLaunchActionNotification(
-                    ctx = ctx,
-                    appLabel = label,
-                    packageName = pkg,
-                    launchIntent = intent,
-                    isHindi = isHindi,
-                    isLockScreen = false
-                )
-                LaunchOutcome.BlockedByBackgroundRestriction(
-                    appLabel = label,
-                    packageName = pkg,
-                    notificationPosted = fallback.posted,
-                    isLockScreen = false,
-                    reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
-                )
-            }
-            is BackgroundLaunchPolicy.LaunchEligibility.Allowed -> {
-                if (startActivitySafely(ctx, intent)) {
-                    LaunchOutcome.Launched(label, intent.component?.packageName ?: "")
-                } else {
-                    LaunchOutcome.LaunchFailed(label)
-                }
-            }
+        val resolvedPkg = intent.component?.packageName
+            ?: resolveActivityCompat(pm, intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+            ?: normalizedTarget
+        return when (val result = AppLaunchManager.launchExternalIntent(ctx, label, resolvedPkg, intent, isHindi)) {
+            PhoneActions.LaunchAttemptResult.Launched -> LaunchOutcome.Launched(label, resolvedPkg)
+            is PhoneActions.LaunchAttemptResult.BlockedInBackground -> LaunchOutcome.BlockedByBackgroundRestriction(
+                appLabel = label,
+                packageName = resolvedPkg,
+                notificationPosted = result.notificationPosted,
+                isLockScreen = result.isLockScreen,
+                reasonDetail = result.reasonDetail
+            )
+            PhoneActions.LaunchAttemptResult.Failed -> LaunchOutcome.LaunchFailed(label)
         }
     }
 
@@ -970,58 +818,12 @@ object UniversalAppLauncher {
         }
     }
 
-    private fun isLauncherAppsActivityEnabled(
-        ctx: Context,
-        packageName: String,
-        activityName: String,
-        userHandle: UserHandle
-    ): Boolean {
-        if (activityName.isBlank()) return false
-        return try {
-            val launcherApps = ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
-                ?: return false
-            launcherApps.isActivityEnabled(ComponentName(packageName, activityName), userHandle)
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun startViaLauncherApps(
-        ctx: Context,
-        packageName: String,
-        activityName: String,
-        userHandle: UserHandle
-    ): Boolean {
-        if (activityName.isBlank()) return false
-        return try {
-            val launcherApps = ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
-                ?: return false
-            val component = ComponentName(packageName, activityName)
-            if (!launcherApps.isActivityEnabled(component, userHandle)) return false
-            launcherApps.startMainActivity(component, userHandle, null, null)
-            true
-        } catch (e: Exception) {
-            Log.w(TAG, "LauncherApps startMainActivity failed for $packageName: ${e.message}")
-            false
-        }
-    }
-
     private fun safeGetLaunchIntentForPackage(pm: PackageManager, packageName: String): Intent? =
         try {
             pm.getLaunchIntentForPackage(packageName)
         } catch (_: Exception) {
             null
         }
-
-    private fun startActivitySafely(ctx: Context, intent: Intent): Boolean {
-        return try {
-            ctx.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "Unable to launch activity: ${e::class.java.simpleName}: ${e.message}")
-            false
-        }
-    }
 
     @Suppress("DEPRECATION")
     internal fun queryActivitiesCompat(

@@ -1229,51 +1229,14 @@ object DeviceControlManager {
         packageHint: String,
         intent: Intent,
         isHindi: Boolean
-    ): PhoneActions.LaunchAttemptResult {
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return when (val eligibility = BackgroundLaunchPolicy.evaluateLaunchEligibility(ctx)) {
-            is BackgroundLaunchPolicy.LaunchEligibility.BlockedByLockScreen -> {
-                val fallback = BackgroundLaunchPolicy.postLaunchActionNotification(
-                    ctx = ctx,
-                    appLabel = label,
-                    packageName = packageHint,
-                    launchIntent = intent,
-                    isHindi = isHindi,
-                    isLockScreen = true
-                )
-                PhoneActions.LaunchAttemptResult.BlockedInBackground(
-                    label = label,
-                    notificationPosted = fallback.posted,
-                    isLockScreen = true,
-                    reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
-                )
-            }
-            is BackgroundLaunchPolicy.LaunchEligibility.BlockedByBackgroundRestriction -> {
-                val fallback = BackgroundLaunchPolicy.postLaunchActionNotification(
-                    ctx = ctx,
-                    appLabel = label,
-                    packageName = packageHint,
-                    launchIntent = intent,
-                    isHindi = isHindi,
-                    isLockScreen = false
-                )
-                PhoneActions.LaunchAttemptResult.BlockedInBackground(
-                    label = label,
-                    notificationPosted = fallback.posted,
-                    isLockScreen = false,
-                    reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
-                )
-            }
-            is BackgroundLaunchPolicy.LaunchEligibility.Allowed -> {
-                try {
-                    ctx.startActivity(intent)
-                    PhoneActions.LaunchAttemptResult.Launched
-                } catch (_: Exception) {
-                    PhoneActions.LaunchAttemptResult.Failed
-                }
-            }
-        }
-    }
+    ): PhoneActions.LaunchAttemptResult =
+        AppLaunchManager.launchExternalIntent(
+            ctx = ctx,
+            label = label,
+            packageHint = packageHint,
+            intent = intent,
+            isHindi = isHindi
+        )
 
     private fun launchActivitySafely(ctx: Context, intent: Intent): Boolean =
         launchWithBalPolicy(ctx, "System Settings", "settings", intent, isHindi = true) is

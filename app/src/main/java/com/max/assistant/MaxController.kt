@@ -149,6 +149,7 @@ object MaxController {
                     )
                 }
             }
+            AppLaunchManager.ensureInitialized(ctx)
             refreshDeviceStates(ctx)
             return
         }
@@ -159,6 +160,16 @@ object MaxController {
         val savedPersonality = store.loadPersonalityMode()
         val savedRgb = store.loadRgbSettings()
         brain = GeminiBrain(context = app)
+        AppLaunchManager.ensureInitialized(app)
+        AppLaunchManager.addRegistryChangeListener { latestApps ->
+            _uiState.update { state ->
+                if (state.showInstalledApps || state.installedApps.isNotEmpty()) {
+                    state.copy(installedApps = latestApps)
+                } else {
+                    state
+                }
+            }
+        }
         DeviceControlManager.setOnTorchChangedListener { enabled ->
             _uiState.update {
                 it.copy(deviceStatus = it.deviceStatus.copy(torchEnabled = enabled))
@@ -1294,7 +1305,6 @@ object MaxController {
                 say(outcome.reply)
             }
             is CommandRouter.CommandOutcome.BackgroundLaunchBlocked -> {
-                lastCommandFailed = true
                 postSpeechEmotion = HaruState.SAD
                 say(outcome.reply)
             }

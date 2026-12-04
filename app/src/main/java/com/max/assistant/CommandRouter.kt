@@ -747,8 +747,8 @@ object CommandRouter {
             .replace(Regex("\\s+(?:please|pls|plz|कृपया|ना)$"), "")
             .trim()
         val patterns = listOf(
-            Regex("^(.+?)\\s+(?:खोलो|खोल दो|खोलिए|खोल दीजिए|खोलना है|खोल|चलाओ|चला दो|चालू करो|चालू कर दो|ओपन करो|ओपन कर दो|ओपन|स्टार्ट करो|स्टार्ट|kholo|khol do|kholiye|khol|chala do|chalao|chalu karo|open karo|open kar do|open करो|open कर दो|start karo|start करो|launch karo|launch करो|on karo)$"),
-            Regex("^(?:open|launch|start|खोलो|खोलिए|खोल दो|चलाओ)\\s+(.+)$"),
+            Regex("^(.+?)\\s+(?:खोलो|खोलें|खोलिए|खोलिये|खोल दो|खोल दीजिए|खोलना है|खोल|चलाओ|चलाएं|चला दो|चालू करो|चालू कर दो|ओपन करो|ओपन करें|ओपन कर दो|ओपन|स्टार्ट करो|स्टार्ट|kholo|khol do|kholiye|khol|chala do|chalao|chalu karo|open karo|open kar do|open करो|open कर दो|start karo|start करो|launch karo|launch करो|on karo)$"),
+            Regex("^(?:open karo|open kar do|kholo|kholiye|khol do|chalu karo|chalao|launch karo|start karo|open|launch|start|खोलो|खोलें|खोलिए|खोलिये|खोल दो|चलाओ|चलाएं)\\s+(.+)$"),
             Regex("^([\\p{L}\\p{N}&+'._-]+(?:\\s+[\\p{L}\\p{N}&+'._-]+){0,2})\\s+(?:open|launch|start)$")
         )
         for ((index, p) in patterns.withIndex()) {

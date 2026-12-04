@@ -70,51 +70,14 @@ object PhoneActions {
         packageHint: String,
         intent: Intent,
         isHindi: Boolean = true
-    ): LaunchAttemptResult {
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return when (val eligibility = BackgroundLaunchPolicy.evaluateLaunchEligibility(ctx)) {
-            is BackgroundLaunchPolicy.LaunchEligibility.BlockedByLockScreen -> {
-                val fallback = BackgroundLaunchPolicy.postLaunchActionNotification(
-                    ctx = ctx,
-                    appLabel = label,
-                    packageName = packageHint,
-                    launchIntent = intent,
-                    isHindi = isHindi,
-                    isLockScreen = true
-                )
-                LaunchAttemptResult.BlockedInBackground(
-                    label = label,
-                    notificationPosted = fallback.posted,
-                    isLockScreen = true,
-                    reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
-                )
-            }
-            is BackgroundLaunchPolicy.LaunchEligibility.BlockedByBackgroundRestriction -> {
-                val fallback = BackgroundLaunchPolicy.postLaunchActionNotification(
-                    ctx = ctx,
-                    appLabel = label,
-                    packageName = packageHint,
-                    launchIntent = intent,
-                    isHindi = isHindi,
-                    isLockScreen = false
-                )
-                LaunchAttemptResult.BlockedInBackground(
-                    label = label,
-                    notificationPosted = fallback.posted,
-                    isLockScreen = false,
-                    reasonDetail = if (isHindi) eligibility.reasonHi else eligibility.reasonEn
-                )
-            }
-            is BackgroundLaunchPolicy.LaunchEligibility.Allowed -> {
-                try {
-                    ctx.startActivity(intent)
-                    LaunchAttemptResult.Launched
-                } catch (_: Exception) {
-                    LaunchAttemptResult.Failed
-                }
-            }
-        }
-    }
+    ): LaunchAttemptResult =
+        AppLaunchManager.launchExternalIntent(
+            ctx = ctx,
+            label = label,
+            packageHint = packageHint,
+            intent = intent,
+            isHindi = isHindi
+        )
 
     fun openApp(ctx: Context, spoken: String): Boolean =
         openAppDetailed(ctx, spoken) is UniversalAppLauncher.LaunchOutcome.Launched

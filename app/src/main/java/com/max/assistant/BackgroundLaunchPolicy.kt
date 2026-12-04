@@ -28,7 +28,10 @@ object BackgroundLaunchPolicy {
 
     private const val TAG = "BackgroundLaunchPolicy"
     const val LAUNCH_CHANNEL_ID = "max_launch_actions"
-    private const val NOTIFICATION_ID_LAUNCH_BASE = 2000
+    private const val NOTIFICATION_ID_LAUNCH_BASE = 20_000
+    private const val REQUEST_CODE_CONTENT_BASE = 20_000
+    private const val REQUEST_CODE_ACTION_BASE = 40_000_000
+    private const val HASH_MASK_23BIT = 0x007FFFFF
 
     sealed interface LaunchEligibility {
         data class Allowed(val inForeground: Boolean, val reason: String) : LaunchEligibility
@@ -42,8 +45,11 @@ object BackgroundLaunchPolicy {
 
     data class NotificationFallbackResult(
         val posted: Boolean,
-        val notificationsAllowed: Boolean
+        val notificationsAllowed: Boolean,
+        val notificationId: Int = -1
     )
+
+    private val postedLaunchNotificationIds = java.util.concurrent.ConcurrentHashMap<Int, String>()
 
     private var registeredApp: java.lang.ref.WeakReference<Application>? = null
     private val hasObservedActivity = AtomicBoolean(false)
@@ -98,6 +104,7 @@ object BackgroundLaunchPolicy {
     internal fun resetForTesting() {
         overrideForegroundForTesting = null
         overrideSdkIntForTesting = null
+        postedLaunchNotificationIds.clear()
         registeredApp?.get()?.unregisterActivityLifecycleCallbacks(lifecycleCallbacks)
         registeredApp = null
         hasObservedActivity.set(false)
@@ -214,6 +221,52 @@ object BackgroundLaunchPolicy {
         return nm.areNotificationsEnabled()
     }
 
+    internal fun computeNotificationKey(packageName: String, appLabel: String): String {
+        val pkg = packageName.trim().lowercase()
+        val label = appLabel.trim().lowercase()
+        return if (pkg.isNotBlank() && pkg.contains('.')) {
+            "$pkg|$label"
+        } else {
+            pkg.ifBlank { label }.ifBlank { "app" }
+        }
+    }
+
+    internal fun computeLaunchNotificationId(key: String): Int =
+        NOTIFICATION_ID_LAUNCH_BASE + (fnv1a32("notif:$key") and HASH_MASK_23BIT)
+
+    internal fun computeContentRequestCode(key: String): Int =
+        REQUEST_CODE_CONTENT_BASE + (fnv1a32("content:$key") and HASH_MASK_23BIT)
+
+    internal fun computeActionRequestCode(key: String): Int =
+        REQUEST_CODE_ACTION_BASE + (fnv1a32("action:$key") and HASH_MASK_23BIT)
+
+    private fun fnv1a32(value: String): Int {
+        var hash = -0x7ee3623b // 0x811c9dc5
+        for (ch in value) {
+            hash = hash xor ch.code
+            hash *= 0x01000193
+        }
+        return hash
+    }
+
+    /**
+     * Cancels ONLY MAX's own launch notification identified by [notifId].
+     * Never cancels unrelated MAX notifications (such as ListenService) or any other app's notifications.
+     */
+    fun clearLaunchNotification(ctx: Context, notifId: Int) {
+        if (notifId < NOTIFICATION_ID_LAUNCH_BASE) return
+        postedLaunchNotificationIds.remove(notifId)
+        try {
+            val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+            nm.cancel(notifId)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to cancel MAX launch notification $notifId: ${e.message}")
+        }
+    }
+
+    internal fun getTrackedLaunchNotificationIds(): Map<Int, String> =
+        postedLaunchNotificationIds.toMap()
+
     fun postLaunchActionNotification(
         ctx: Context,
         appLabel: String,
@@ -241,14 +294,33 @@ object BackgroundLaunchPolicy {
             }
         )
 
+        val uniqueKey = computeNotificationKey(packageName, appLabel)
+        val notifId = computeLaunchNotificationId(uniqueKey)
+        val contentReqCode = computeContentRequestCode(uniqueKey)
+        val actionReqCode = computeActionRequestCode(uniqueKey)
+
         val safeIntent = Intent(launchIntent).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
-        val reqCode = 2000 + ((packageName.ifBlank { appLabel }.hashCode()) and 0x0FFF)
-        val pendingIntent = PendingIntent.getActivity(
+        val contentPendingIntent = PendingIntent.getActivity(
             ctx,
-            reqCode,
+            contentReqCode,
             safeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val proxyIntent = AppLaunchProxyActivity.createIntent(
+            ctx = ctx,
+            notifId = notifId,
+            targetIntent = safeIntent,
+            appLabel = appLabel,
+            packageName = packageName,
+            isHindi = isHindi
+        )
+        val actionPendingIntent = PendingIntent.getActivity(
+            ctx,
+            actionReqCode,
+            proxyIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -263,12 +335,12 @@ object BackgroundLaunchPolicy {
             else ->
                 "Blocked from background launch by Android — tap here to open $appLabel."
         }
-        val actionTitle = if (isHindi) "$appLabel खोलें" else "Open $appLabel"
+        val actionTitle = "Open $appLabel"
 
         val openAction = Notification.Action.Builder(
             null,
             actionTitle,
-            pendingIntent
+            actionPendingIntent
         ).build()
 
         val notification = Notification.Builder(ctx, LAUNCH_CHANNEL_ID)
@@ -276,15 +348,20 @@ object BackgroundLaunchPolicy {
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentIntent(pendingIntent)
+            .setContentIntent(contentPendingIntent)
             .addAction(openAction)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
             .setCategory(Notification.CATEGORY_RECOMMENDATION)
             .build()
 
-        val notifId = NOTIFICATION_ID_LAUNCH_BASE + ((packageName.ifBlank { appLabel }.hashCode()) and 0xFF)
+        postedLaunchNotificationIds[notifId] = uniqueKey
         nm.notify(notifId, notification)
-        return NotificationFallbackResult(posted = true, notificationsAllowed = true)
+        return NotificationFallbackResult(
+            posted = true,
+            notificationsAllowed = true,
+            notificationId = notifId
+        )
     }
 
     fun formatBlockedLaunchMessage(
