@@ -15,13 +15,15 @@ object CommandRouter {
     sealed interface CommandOutcome {
         data class Handled(
             val reply: String,
-            val emotion: HaruState = HaruState.HAPPY
+            val emotion: HaruState = HaruState.HAPPY,
+            val requestsContactsPermission: Boolean = false
         ) : CommandOutcome
 
         data class NeedsCallConfirmation(
             val displayName: String,
             val number: String,
-            val prompt: String
+            val prompt: String,
+            val phoneTypeLabel: String = ""
         ) : CommandOutcome
 
         data class NeedsContactDisambiguation(
@@ -313,38 +315,54 @@ object CommandRouter {
         val callName = if (extractAppToOpen(t) == null) extractCallTarget(t) else null
         if (!callName.isNullOrBlank()) {
             return when (val lookup = PhoneActions.prepareCall(ctx, callName)) {
-                is PhoneActions.CallLookupResult.Ready ->
+                is PhoneActions.CallLookupResult.Ready -> {
+                    val labelPart = if (lookup.phoneTypeLabel.isNotBlank()) {
+                        "${lookup.phoneTypeLabel}, ${lookup.number}"
+                    } else {
+                        lookup.number
+                    }
                     CommandOutcome.NeedsCallConfirmation(
                         displayName = lookup.displayName,
                         number = lookup.number,
+                        phoneTypeLabel = lookup.phoneTypeLabel,
                         prompt = msg(
-                            "क्या मैं ${lookup.displayName} (${lookup.number}) के लिए डायल करूँ? हाँ बोलिए या बटन दबाइए।",
-                            "Should I dial ${lookup.displayName} at ${lookup.number}? Say yes or tap to confirm."
+                            "क्या मैं ${lookup.displayName} ($labelPart) को डायल करूँ? हाँ बोलिए या बटन दबाइए।",
+                            "Should I dial ${lookup.displayName} ($labelPart)? Say yes or tap to confirm."
                         )
                     )
+                }
                 is PhoneActions.CallLookupResult.MultipleMatches -> {
-                    val summary = lookup.candidates.take(4).joinToString(", ") {
-                        "${it.displayName} (${it.number})"
+                    val summary = lookup.candidates.take(5).joinToString(", ") { candidate ->
+                        val typePart = if (candidate.phoneTypeLabel.isNotBlank()) {
+                            "${candidate.phoneTypeLabel}, ${candidate.number}"
+                        } else {
+                            candidate.number
+                        }
+                        "${candidate.displayName} ($typePart)"
                     }
                     CommandOutcome.NeedsContactDisambiguation(
                         candidates = lookup.candidates,
                         prompt = msg(
-                            "एक से ज़्यादा कॉन्टैक्ट मिले: $summary। बताइए किसे डायल करना है?",
-                            "I found multiple matching contacts: $summary. Which one should I dial?"
+                            "एक से ज़्यादा कॉन्टैक्ट/नंबर मिले: $summary। बताइए किसे डायल करना है?",
+                            "I found multiple matching contacts/numbers: $summary. Which one should I dial?"
                         )
                     )
                 }
                 PhoneActions.CallLookupResult.NoContactsPermission ->
                     CommandOutcome.Handled(
-                        msg(
+                        reply = msg(
                             "कॉन्टैक्ट खोजने के लिए Contacts अनुमति दीजिए, या सीधे नंबर बोलकर डायल करें।",
                             "Please allow Contacts permission to search your contacts, or speak a phone number to dial."
                         ),
-                        HaruState.SAD
+                        emotion = HaruState.SAD,
+                        requestsContactsPermission = true
                     )
                 PhoneActions.CallLookupResult.NotFound ->
                     CommandOutcome.Handled(
-                        msg("कॉन्टैक्ट में $callName नहीं मिला।", "I couldn't find $callName in your contacts."),
+                        msg(
+                            "कॉन्टैक्ट लिस्ट में \"$callName\" नाम का कोई कॉन्टैक्ट नहीं मिला।",
+                            "I couldn't find \"$callName\" in your contacts."
+                        ),
                         HaruState.SAD
                     )
             }
@@ -654,15 +672,19 @@ object CommandRouter {
 
     internal fun extractCallTarget(lower: String): String? {
         val patterns = listOf(
-            Regex("(.+?)\\s*(?:को|पर|पे)\\s*(?:कॉल|फोन|फ़ोन|डायल|call)(?:\\s*(?:करो|कर दो|लगाओ|लगा दो|लगाइए|करिए))?"),
-            Regex("(.+?)\\s+(?:ko|par|pe)\\s+(?:call|phone|dial)(?:\\s+(?:karo|kar do|lagao|laga do))?"),
-            Regex("(?:call|phone|dial)\\s+(.+)"),
-            Regex("(?:कॉल|फोन|फ़ोन|डायल)\\s+(?:लगाओ|करो)?\\s*(.+)")
+            Regex("(.+?)\\s*(?:को|पर|पे)\\s*(?:कॉल|फोन|फ़ोन|डायल|call|phone|dial)(?:\\s*(?:करो|करें|करना|कर दो|करिए|कीजिए|लगाओ|लगाएं|लगा दो|लगाइए|मिलाओ))?"),
+            Regex("(.+?)\\s+(?:ko|par|pe)\\s+(?:call|phone|dial)(?:\\s+(?:karo|karna|kar do|lagao|laga do|milaao))?"),
+            Regex("(?:make\\s+a\\s+)?(?:call|phone|dial)(?:\\s+to)?\\s+(.+)"),
+            Regex("(?:कॉल|फोन|फ़ोन|डायल)\\s*(?:लगाओ|करो|कीजिए|करें|मिलाओ)?\\s+(.+)")
         )
         for (p in patterns) {
             val match = p.find(lower)?.groupValues?.getOrNull(1)?.trim()
+                ?.removeSuffix(" का नंबर")
                 ?.removeSuffix(" नंबर")
                 ?.removeSuffix(" number")
+                ?.removeSuffix(" on phone")
+                ?.removeSuffix(" on mobile")
+                ?.removePrefix("to ")
                 ?.trim()
             if (!match.isNullOrBlank()) return match
         }

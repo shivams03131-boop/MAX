@@ -24,7 +24,8 @@ object MaxController {
     data class PendingCall(
         val displayName: String,
         val number: String,
-        val canDirectCall: Boolean = false
+        val canDirectCall: Boolean = false,
+        val phoneTypeLabel: String = ""
     )
 
     data class PendingSocialComment(
@@ -84,7 +85,8 @@ object MaxController {
         val voiceReport: MaxVoice.VoiceAvailabilityReport = MaxVoice.VoiceAvailabilityReport(),
         val personalityMode: PersonalityMode = PersonalityMode.SWEET_AND_CARING,
         val rgbSettings: RgbEdgeSettings = RgbEdgeSettings(),
-        val showPersonalityRgbSheet: Boolean = false
+        val showPersonalityRgbSheet: Boolean = false,
+        val pendingContactsPermission: Boolean = false
     )
 
     private val _uiState = MutableStateFlow(UiState())
@@ -564,17 +566,27 @@ object MaxController {
                 pendingCall = PendingCall(
                     displayName = candidate.displayName,
                     number = candidate.number,
-                    canDirectCall = canDirectCall
+                    canDirectCall = canDirectCall,
+                    phoneTypeLabel = candidate.phoneTypeLabel
                 )
             )
+        }
+        val numLabel = if (candidate.phoneTypeLabel.isNotBlank()) {
+            "${candidate.phoneTypeLabel}, ${candidate.number}"
+        } else {
+            candidate.number
         }
         postSpeechEmotion = HaruState.LISTENING
         if (ready) {
             say(
-                if (isHindi) "${candidate.displayName} (${candidate.number}) के लिए डायल करूँ? हाँ बोलिए या बटन दबाइए।"
-                else "Should I dial ${candidate.displayName} at ${candidate.number}? Say yes or tap to confirm."
+                if (isHindi) "${candidate.displayName} ($numLabel) को डायल करूँ? हाँ बोलिए या बटन दबाइए।"
+                else "Should I dial ${candidate.displayName} ($numLabel)? Say yes or tap to confirm."
             )
         }
+    }
+
+    fun dismissContactsPermissionPrompt() {
+        _uiState.update { it.copy(pendingContactsPermission = false) }
     }
 
     fun cancelPendingContacts() {
@@ -1096,18 +1108,26 @@ object MaxController {
             }
         }
 
-        // Priority 2: Awaiting yes/no confirmation for an outgoing phone dial/call
-        if (_uiState.value.pendingCall != null) {
+        // Priority 2: Awaiting yes/no confirmation for an outgoing phone dial/call.
+        // Never hijack a new call command (e.g., "Mummy ko call karo" after "Papa ko call karo").
+        val activePendingCall = _uiState.value.pendingCall
+        if (activePendingCall != null) {
             val lower = command.lowercase()
+            val strippedLower = CommandRouter.stripLeadingWakePhrase(lower)
+            val isNewCallOrApp = CommandRouter.extractCallTarget(strippedLower) != null ||
+                CommandRouter.extractAppToOpen(strippedLower) != null
             when {
-                isAffirmative(lower) -> {
-                    _uiState.update { it.copy(heard = text) }
-                    confirmPendingCall(useDirectCall = false)
-                    return
+                isNewCallOrApp -> {
+                    _uiState.update { it.copy(pendingCall = null) }
                 }
                 isNegative(lower) -> {
                     _uiState.update { it.copy(heard = text) }
                     cancelPendingCall()
+                    return
+                }
+                isCallConfirmationResponse(lower) -> {
+                    _uiState.update { it.copy(heard = text) }
+                    confirmPendingCall(useDirectCall = false)
                     return
                 }
             }
@@ -1134,16 +1154,21 @@ object MaxController {
         val pendingContacts = _uiState.value.pendingContacts
         if (pendingContacts.isNotEmpty()) {
             val lower = command.lowercase()
-            if (isNegative(lower)) {
+            val strippedLower = CommandRouter.stripLeadingWakePhrase(lower)
+            val newCallTarget = CommandRouter.extractCallTarget(strippedLower)
+            if (!newCallTarget.isNullOrBlank()) {
+                _uiState.update { it.copy(pendingContacts = emptyList()) }
+            } else if (isNegative(lower)) {
                 _uiState.update { it.copy(heard = text) }
                 cancelPendingContacts()
                 return
-            }
-            val selectedContact = resolvePendingContactChoice(lower, pendingContacts)
-            if (selectedContact != null) {
-                _uiState.update { it.copy(heard = text) }
-                selectPendingContact(selectedContact)
-                return
+            } else {
+                val selectedContact = resolvePendingContactChoice(lower, pendingContacts)
+                if (selectedContact != null) {
+                    _uiState.update { it.copy(heard = text) }
+                    selectPendingContact(selectedContact)
+                    return
+                }
             }
         }
 
@@ -1252,8 +1277,10 @@ object MaxController {
                 heard = text,
                 errorMessage = null,
                 canRetrySpeech = false,
+                pendingCall = null,
                 pendingAppChoices = emptyList(),
-                pendingContacts = emptyList()
+                pendingContacts = emptyList(),
+                pendingContactsPermission = false
             )
         }
 
@@ -1265,6 +1292,9 @@ object MaxController {
             }
             is CommandRouter.CommandOutcome.Handled -> {
                 if (ready) refreshDeviceStates(app)
+                if (outcome.requestsContactsPermission) {
+                    _uiState.update { it.copy(pendingContactsPermission = true) }
+                }
                 postSpeechEmotion = outcome.emotion
                 say(outcome.reply)
             }
@@ -1312,9 +1342,15 @@ object MaxController {
                 val canDirectCall = PhoneActions.hasCallPhonePermission(app)
                 _uiState.update {
                     it.copy(
-                        pendingCall = PendingCall(outcome.displayName, outcome.number, canDirectCall),
+                        pendingCall = PendingCall(
+                            displayName = outcome.displayName,
+                            number = outcome.number,
+                            canDirectCall = canDirectCall,
+                            phoneTypeLabel = outcome.phoneTypeLabel
+                        ),
                         pendingContacts = emptyList(),
-                        needsNotificationAccess = false
+                        needsNotificationAccess = false,
+                        pendingContactsPermission = false
                     )
                 }
                 postSpeechEmotion = HaruState.LISTENING
@@ -1523,10 +1559,31 @@ object MaxController {
                 PhoneActions.normalizeNumberForDedup(it.number).endsWith(spokenDigits)
             }?.let { return it }
         }
-        return candidates.firstOrNull { candidate ->
+        val labelAliases = mapOf(
+            "office" to "work",
+            "ऑफिस" to "work",
+            "काम" to "work",
+            "वर्क" to "work",
+            "घर" to "home",
+            "होम" to "home",
+            "मोबाइल" to "mobile",
+            "मेन" to "main"
+        )
+        val normalizedLabelQuery = labelAliases.entries.fold(spokenLower) { acc, (k, v) ->
+            acc.replace(k, v)
+        }
+        val labelMatches = candidates.filter { candidate ->
+            val lbl = candidate.phoneTypeLabel.lowercase()
+            lbl.isNotBlank() && (normalizedLabelQuery == lbl || normalizedLabelQuery.contains(lbl))
+        }
+        if (labelMatches.size == 1) {
+            return labelMatches.first()
+        }
+        val nameMatches = candidates.filter { candidate ->
             val candidateLower = candidate.displayName.lowercase()
             candidateLower == spokenLower || spokenLower.contains(candidateLower)
         }
+        return if (nameMatches.size == 1) nameMatches.first() else null
     }
 
     private fun say(text: String) {
@@ -1642,9 +1699,22 @@ object MaxController {
         _uiState.update(transform)
     }
 
+    internal fun handleVoiceCommandForTesting(text: String) {
+        if (ready) handle(text)
+    }
+
+    internal fun isCallConfirmationResponse(lower: String): Boolean {
+        if (isAffirmative(lower)) return true
+        val normalized = lower.trim().trimEnd('.', '?', '!', '।')
+        return normalized in setOf(
+            "call", "dial", "call karo", "dial karo", "call lagao",
+            "कॉल", "कॉल करो", "डायल करो", "कॉल लगाओ", "लगाओ", "करो"
+        )
+    }
+
     internal fun isAffirmative(lower: String): Boolean = listOf(
-        "yes", "yeah", "yep", "confirm", "do it", "call", "dial", "post",
-        "हाँ", "हां", "haan", "ha", "जी", "करो", "लगाओ", "karo", "lagao", "पोस्ट"
+        "yes", "yeah", "yep", "confirm", "do it", "ok", "okay",
+        "हाँ", "हां", "haan", "ha", "जी", "हाँ जी", "हां जी", "ठीक है"
     ).any { lower == it || lower.contains(" $it") || lower.startsWith("$it ") }
 
     internal fun isNegative(lower: String): Boolean = listOf(

@@ -221,6 +221,22 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
         MaxController.refreshDeviceStates(ctx)
     }
 
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        MaxController.dismissContactsPermissionPrompt()
+    }
+
+    LaunchedEffect(state.pendingContactsPermission) {
+        if (state.pendingContactsPermission) {
+            if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+            } else {
+                MaxController.dismissContactsPermissionPrompt()
+            }
+        }
+    }
+
     fun requestBluetoothConnectPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
@@ -931,8 +947,13 @@ private fun TranscriptAndControls(
                                 .heightIn(min = 48.dp)
                                 .testTag("contact_choice_button_$index")
                         ) {
+                            val labelSuffix = if (candidate.phoneTypeLabel.isNotBlank()) {
+                                " (${candidate.phoneTypeLabel})"
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = "${index + 1}. ${candidate.displayName} — ${candidate.number}",
+                                text = "${index + 1}. ${candidate.displayName}$labelSuffix — ${candidate.number}",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -967,8 +988,13 @@ private fun TranscriptAndControls(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
+                            val numberText = if (pending.phoneTypeLabel.isNotBlank()) {
+                                "${pending.phoneTypeLabel} · ${pending.number}"
+                            } else {
+                                pending.number
+                            }
                             Text(
-                                text = pending.number,
+                                text = numberText,
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
