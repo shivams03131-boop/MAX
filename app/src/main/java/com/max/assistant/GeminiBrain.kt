@@ -164,6 +164,16 @@ class GeminiBrain(
         }
 
         val snapshotHistory = synchronized(historyLock) { trimHistoryForChat(history) }
+        val memoryContext = if (context != null) {
+            MaxMindStore.buildRelevantMemoryContext(context, trimmed)
+        } else {
+            ""
+        }
+        val augmentedPrompt = if (memoryContext.isNotEmpty()) {
+            "User-approved saved memories (respect privacy; do not repeat verbatim unless helpful):\n$memoryContext\n\nUser message: $trimmed"
+        } else {
+            trimmed
+        }
         val startMs = System.currentTimeMillis()
         Log.i(
             TAG,
@@ -178,7 +188,7 @@ class GeminiBrain(
                     maxAttempts = PRIMARY_MAX_ATTEMPTS,
                     modelBudgetMs = PRIMARY_TIMEOUT_MS,
                     snapshotHistory = snapshotHistory,
-                    prompt = trimmed,
+                    prompt = augmentedPrompt,
                     onPartial = onPartial,
                     isHindi = isHindi,
                     startPreferUnary = false
@@ -225,7 +235,7 @@ class GeminiBrain(
                                 maxAttempts = FALLBACK_MAX_ATTEMPTS,
                                 modelBudgetMs = budgetMs,
                                 snapshotHistory = snapshotHistory,
-                                prompt = trimmed,
+                                prompt = augmentedPrompt,
                                 onPartial = onPartial,
                                 isHindi = isHindi,
                                 startPreferUnary = lastFailure.kind == ErrorKind.TIMEOUT
@@ -357,6 +367,76 @@ class GeminiBrain(
         }
     }
 
+    /**
+     * Generates structured Studio text (captions, marketing campaigns, summaries, code)
+     * without stripping formatting characters or adding entries to spoken chat history.
+     */
+    suspend fun generateStudioText(
+        prompt: String,
+        isHindi: Boolean = false
+    ): Result = withContext(Dispatchers.IO) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) {
+            return@withContext Result.Error(ErrorKind.UNKNOWN, "Prompt cannot be empty.")
+        }
+        if (context != null) {
+            if (!isNetworkAvailable(context)) {
+                return@withContext Result.Error(
+                    ErrorKind.NETWORK,
+                    formatErrorMessage(ErrorKind.NETWORK, isHindi)
+                )
+            }
+            if (!ensureFirebaseInitialized(context)) {
+                return@withContext Result.Error(
+                    ErrorKind.SERVICE_DISABLED,
+                    formatErrorMessage(ErrorKind.SERVICE_DISABLED, isHindi, "FirebaseApp not initialized")
+                )
+            }
+            ensureAppCheckConfigured(context)
+        }
+
+        return@withContext try {
+            withTimeout(TOTAL_ASK_TIMEOUT_MS) {
+                val modelsToTry = listOf(modelName, fallbackModelName, tertiaryModelName)
+                    .distinct()
+                    .filter { it.isNotBlank() }
+                var lastFailure: AttemptOutcome.Failure? = null
+                for ((idx, targetModel) in modelsToTry.withIndex()) {
+                    coroutineContext.ensureActive()
+                    try {
+                        val raw = performModelExecution(
+                            targetModelId = targetModel,
+                            personalityMode = PersonalityMode.CALM_AND_SUPPORTIVE,
+                            preferUnary = true,
+                            snapshotHistory = emptyList(),
+                            prompt = clean,
+                            onPartial = {},
+                            sanitizeSpeech = false
+                        ).trim()
+                        if (raw.isNotBlank()) {
+                            return@withTimeout Result.Success(raw, HaruState.HAPPY)
+                        }
+                        lastFailure = AttemptOutcome.Failure(ErrorKind.UNKNOWN, "Empty response")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val kind = classifyError(e)
+                        lastFailure = AttemptOutcome.Failure(kind, extractDiagnosticDetail(e))
+                        if (!shouldFallbackToAlternateModel(kind)) break
+                        if (idx == modelsToTry.lastIndex) break
+                    }
+                }
+                val err = lastFailure ?: AttemptOutcome.Failure(ErrorKind.UNKNOWN, "Request failed")
+                Result.Error(err.kind, formatErrorMessage(err.kind, isHindi, err.detail))
+            }
+        } catch (e: TimeoutCancellationException) {
+            coroutineContext.ensureActive()
+            Result.Error(ErrorKind.TIMEOUT, formatErrorMessage(ErrorKind.TIMEOUT, isHindi, extractDiagnosticDetail(e)))
+        } catch (e: CancellationException) {
+            throw e
+        }
+    }
+
     private suspend fun attemptModelWithBackoff(
         targetModelId: String,
         personalityMode: PersonalityMode,
@@ -454,7 +534,8 @@ class GeminiBrain(
         preferUnary: Boolean,
         snapshotHistory: List<Turn>,
         prompt: String,
-        onPartial: (String) -> Unit
+        onPartial: (String) -> Unit,
+        sanitizeSpeech: Boolean = true
     ): String {
         val customExecutor = requestExecutor
         if (customExecutor != null) {
@@ -466,7 +547,8 @@ class GeminiBrain(
             snapshotHistory = snapshotHistory,
             prompt = prompt,
             onPartial = onPartial,
-            preferUnary = preferUnary
+            preferUnary = preferUnary,
+            sanitizeSpeech = sanitizeSpeech
         )
     }
 
@@ -475,7 +557,8 @@ class GeminiBrain(
         snapshotHistory: List<Turn>,
         prompt: String,
         onPartial: (String) -> Unit,
-        preferUnary: Boolean = false
+        preferUnary: Boolean = false,
+        sanitizeSpeech: Boolean = true
     ): String {
         val mappedHistory = snapshotHistory.map { turn ->
             content(turn.role) { text(turn.text) }
@@ -491,7 +574,8 @@ class GeminiBrain(
                         val chunkText = chunk.text.orEmpty()
                         if (chunkText.isNotEmpty()) {
                             accumulated.append(chunkText)
-                            onPartial(sanitizeForSpeech(accumulated.toString()))
+                            val out = accumulated.toString()
+                            onPartial(if (sanitizeSpeech) sanitizeForSpeech(out) else out)
                         }
                     }
                 }
@@ -501,7 +585,8 @@ class GeminiBrain(
                 Log.w(TAG, "Streaming timed out after ${STREAM_TIMEOUT_MS}ms; falling back to non-streaming sendMessage.")
             }
 
-            val streamed = sanitizeForSpeech(accumulated.toString())
+            val rawStreamed = accumulated.toString()
+            val streamed = if (sanitizeSpeech) sanitizeForSpeech(rawStreamed) else rawStreamed.trim()
             if (streamed.isNotBlank()) {
                 return streamed
             }
@@ -515,7 +600,8 @@ class GeminiBrain(
         val response = withTimeout(UNARY_TIMEOUT_MS) {
             unaryChat.sendMessage(prompt)
         }
-        return sanitizeForSpeech(response.text.orEmpty())
+        val rawText = response.text.orEmpty()
+        return if (sanitizeSpeech) sanitizeForSpeech(rawText) else rawText.trim()
     }
 
     fun clearHistory() {

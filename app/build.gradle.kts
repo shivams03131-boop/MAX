@@ -111,6 +111,10 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.kotlinx.coroutines.android)
 
+    // On-device OCR (Latin + Hindi Devanagari)
+    implementation(libs.mlkit.text.recognition)
+    implementation(libs.mlkit.text.recognition.devanagari)
+
     // Firebase (Analytics + AI Logic for Gemini Developer API + Variant-Scoped App Check)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.analytics)

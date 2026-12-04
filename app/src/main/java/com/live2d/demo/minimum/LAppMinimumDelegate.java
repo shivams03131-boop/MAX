@@ -171,7 +171,7 @@ public class LAppMinimumDelegate {
     public void run() {
         LAppMinimumPal.updateTime();
 
-        glClearColor(0.106f, 0.082f, 0.188f, 1.0f);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glClearDepthf(1.0f);
 

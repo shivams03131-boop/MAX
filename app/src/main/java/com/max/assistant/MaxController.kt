@@ -84,6 +84,7 @@ object MaxController {
         val voiceReport: MaxVoice.VoiceAvailabilityReport = MaxVoice.VoiceAvailabilityReport(),
         val personalityMode: PersonalityMode = PersonalityMode.SWEET_AND_CARING,
         val rgbSettings: RgbEdgeSettings = RgbEdgeSettings(),
+        val personalization: AssistantPersonalization = AssistantPersonalization(),
         val showPersonalityRgbSheet: Boolean = false,
         val pendingContactsPermission: Boolean = false
     )
@@ -148,7 +149,8 @@ object MaxController {
                 _uiState.update {
                     it.copy(
                         personalityMode = refreshedStore.loadPersonalityMode(),
-                        rgbSettings = refreshedStore.loadRgbSettings()
+                        rgbSettings = refreshedStore.loadRgbSettings(),
+                        personalization = refreshedStore.loadPersonalization()
                     )
                 }
             }
@@ -162,8 +164,17 @@ object MaxController {
         prefStore = store
         val savedPersonality = store.loadPersonalityMode()
         val savedRgb = store.loadRgbSettings()
+        val savedPersonalization = store.loadPersonalization()
         brain = GeminiBrain(context = app)
         AppLaunchManager.ensureInitialized(app)
+        AutomationEngine.registerBatteryPowerReceiver(app) { autoMsg ->
+            if (_uiState.value.personalization.watchmanAlertsEnabled && ready) {
+                speakAutomationAnnouncement(autoMsg)
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching { BackupRestoreManager.runScheduledBackupIfDue(app) }
+        }
         AppLaunchManager.addRegistryChangeListener { latestApps ->
             _uiState.update { state ->
                 if (state.showInstalledApps || state.installedApps.isNotEmpty()) {
@@ -215,7 +226,8 @@ object MaxController {
             it.copy(
                 voiceSettings = voice.getSettings(),
                 personalityMode = savedPersonality,
-                rgbSettings = savedRgb
+                rgbSettings = savedRgb,
+                personalization = savedPersonalization
             )
         }
         refreshDeviceStates(app)
@@ -300,6 +312,15 @@ object MaxController {
 
     internal fun handleSpeechErrorInfo(info: SpeechListener.SpeechErrorInfo) {
         val state = _uiState.value
+        if (!info.isSilenceTimeout && ready) {
+            VoiceGuardianStore.recordCommand(
+                ctx = app,
+                heardText = "Speech Recognition",
+                outcomeLabel = "Error",
+                succeeded = false,
+                errorDetail = info.message
+            )
+        }
         if (info.isPermissionError || info.isServiceUnavailable) {
             consecutiveSpeechErrors = 0
             if (state.conversationOn && ready) {
@@ -1283,13 +1304,29 @@ object MaxController {
             )
         }
 
+        extractQuickTimerSeconds(canonicalCommand)?.let { timerSeconds ->
+            val label = if (speech.isHindiSelected()) "MAX टाइमर" else "MAX Timer"
+            AutomationEngine.startCountdownReminder(app, timerSeconds, label) { doneMsg ->
+                speakAutomationAnnouncement(doneMsg)
+            }
+            VoiceGuardianStore.recordCommand(app, text, "Countdown Timer (${timerSeconds}s)", true)
+            postSpeechEmotion = HaruState.HAPPY
+            say(
+                if (speech.isHindiSelected()) "${timerSeconds} सेकंड का टाइमर चालू कर दिया है।"
+                else "Started a countdown timer for $timerSeconds seconds."
+            )
+            return
+        }
+
         when (val outcome = CommandRouter.handle(app, command)) {
             is CommandRouter.CommandOutcome.StopBackgroundListening -> {
+                VoiceGuardianStore.recordCommand(app, text, "Stop Background Listening", true)
                 ListenService.stop(app)
                 postSpeechEmotion = HaruState.IDLE
                 say(outcome.reply)
             }
             is CommandRouter.CommandOutcome.Handled -> {
+                VoiceGuardianStore.recordCommand(app, text, "Local Command", true)
                 if (ready) refreshDeviceStates(app)
                 if (outcome.requestsContactsPermission) {
                     _uiState.update { it.copy(pendingContactsPermission = true) }
@@ -1471,6 +1508,11 @@ object MaxController {
                     is GeminiBrain.Result.Success -> {
                         lastCommandFailed = false
                         lastCommandTimestampMs = System.currentTimeMillis()
+                        if (ready) {
+                            val isHindi = speech.isHindiSelected()
+                            MaxMindStore.recordChatTurn(app, prompt, result.reply, result.emotion, isHindi)
+                            VoiceGuardianStore.recordCommand(app, prompt, "Gemini AI Response", true)
+                        }
                         _uiState.update {
                             it.copy(
                                 isLoadingAi = false
@@ -1481,6 +1523,9 @@ object MaxController {
                     }
                     is GeminiBrain.Result.Error -> {
                         lastCommandFailed = true
+                        if (ready) {
+                            VoiceGuardianStore.recordCommand(app, prompt, "Gemini Error", false, result.message)
+                        }
                         _uiState.update {
                             it.copy(
                                 isLoadingAi = false,
@@ -1506,6 +1551,19 @@ object MaxController {
             return WakeMatch(WakeAction.STOP_LISTENING)
         }
         val trimmed = raw.trim()
+        val lowerTrimmed = trimmed.lowercase()
+        val customMatch = _uiState.value.personalization.wakePhrases.firstOrNull { phrase ->
+            val p = phrase.trim().lowercase()
+            p.isNotEmpty() && lowerTrimmed.startsWith(p)
+        }
+        if (customMatch != null) {
+            val remainder = trimmed.drop(customMatch.length).trim(' ', ',', '.', '!', '?', '।')
+            return if (remainder.isBlank()) {
+                WakeMatch(WakeAction.WAKE_AND_LISTEN)
+            } else {
+                WakeMatch(WakeAction.WAKE_WITH_COMMAND, remainder)
+            }
+        }
         val matched = WAKE_GREET_WORD_REGEX.containsMatchIn(trimmed) ||
             STANDALONE_MAX_PREFIX_REGEX.containsMatchIn(trimmed) ||
             STANDALONE_MAX_ANYWHERE_REGEX.containsMatchIn(trimmed)
@@ -1629,6 +1687,59 @@ object MaxController {
 
     fun setPreviewNewCharacter(enabled: Boolean) {
         _uiState.update { it.copy(previewNewCharacter = enabled) }
+    }
+
+    fun updatePersonalization(config: AssistantPersonalization) {
+        val persisted = prefStore?.savePersonalization(config) ?: config.sanitized()
+        _uiState.update { it.copy(personalization = persisted) }
+    }
+
+    fun reloadPersistedPreferences(ctx: Context) {
+        val store = MaxPreferenceStore(ctx)
+        prefStore = store
+        _uiState.update {
+            it.copy(
+                personalityMode = store.loadPersonalityMode(),
+                rgbSettings = store.loadRgbSettings(),
+                personalization = store.loadPersonalization()
+            )
+        }
+    }
+
+    fun emergencyStopListening() {
+        relistenJob?.cancel()
+        aiJob?.cancel()
+        inFlightAiNormalized = null
+        if (ready) {
+            voice.stop()
+            speech.stop()
+            ListenService.stop(app)
+        }
+        _uiState.update {
+            it.copy(
+                conversationOn = false,
+                isLoadingAi = false,
+                haruState = HaruState.IDLE,
+                canRetrySpeech = false
+            )
+        }
+    }
+
+    fun speakAutomationAnnouncement(message: String) {
+        if (!ready) return
+        postSpeechEmotion = HaruState.HAPPY
+        say(message)
+    }
+
+    private fun extractQuickTimerSeconds(raw: String): Int? {
+        val lower = raw.lowercase()
+        val hasTimerWord = lower.contains("timer") || lower.contains("टाइमर") || lower.contains("countdown")
+        if (!hasTimerWord) return null
+        val match = Regex("(\\d+)\\s*(?:sec|secs|second|seconds|सेकंड|min|mins|minute|minutes|मिनट)?").find(lower)
+            ?: return null
+        val num = match.groupValues[1].toIntOrNull() ?: return null
+        val isMinutes = lower.contains("min") || lower.contains("मिनट")
+        return (if (isMinutes) num * 60 else num).coerceIn(3, 3600)
     }
 
     fun openPersonalityRgbSheet() {

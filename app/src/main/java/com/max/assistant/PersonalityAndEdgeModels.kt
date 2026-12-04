@@ -203,8 +203,66 @@ internal fun computeEdgeLightMode(
     }
 }
 
+enum class CharacterStyle(
+    val titleEn: String,
+    val titleHi: String,
+    val subtitleEn: String
+) {
+    GOLDEN_AMBER(
+        titleEn = "MAX Golden Amber (2D Rigged)",
+        titleHi = "गोल्डन एम्बर मैक्स (2D एनीमेशन)",
+        subtitleEn = "Golden hair, amber eyes, yellow pleated outfit & voice pulse"
+    ),
+    LIVE2D_HARU(
+        titleEn = "Live2D Cubism (.moc3)",
+        titleHi = "Live2D क्यूबिज़्म (.moc3)",
+        subtitleEn = "Genuine interactive Cubism OpenGL mesh over Anime House"
+    ),
+    CLASSIC_SILVER(
+        titleEn = "Classic Concept Stage",
+        titleHi = "क्लासिक कॉन्सेप्ट स्टेज",
+        subtitleEn = "Silver-white showcase illustration stage"
+    )
+}
+
+enum class BackgroundTheme(
+    val titleEn: String,
+    val titleHi: String
+) {
+    ANIME_HOUSE(
+        titleEn = "Sunlit Anime House",
+        titleHi = "सनलिट एनीमे हाउस"
+    ),
+    TWILIGHT_GARDEN(
+        titleEn = "Twilight Garden",
+        titleHi = "गोधूलि गार्डन"
+    ),
+    AMOLED_DARK(
+        titleEn = "AMOLED Obsidian",
+        titleHi = "AMOLED डार्क"
+    )
+}
+
+data class AssistantPersonalization(
+    val characterStyle: CharacterStyle = CharacterStyle.LIVE2D_HARU,
+    val backgroundTheme: BackgroundTheme = BackgroundTheme.ANIME_HOUSE,
+    val wakePhrases: List<String> = listOf("Hey MAX", "Hello MAX", "सुनो मैक्स"),
+    val appLockEnabled: Boolean = false,
+    val scheduledBackupEnabled: Boolean = true,
+    val watchmanAlertsEnabled: Boolean = true,
+    val lowBatteryAlertThreshold: Int = 18
+) {
+    fun sanitized(): AssistantPersonalization = copy(
+        wakePhrases = wakePhrases.map { it.trim() }.filter { it.isNotEmpty() }.distinct().ifEmpty {
+            listOf("Hey MAX", "Hello MAX")
+        },
+        lowBatteryAlertThreshold = lowBatteryAlertThreshold.coerceIn(5, 50)
+    )
+}
+
 /**
- * SharedPreferences store for persisted MAX AI Personality Mode and RGB Edge Light customization.
+ * SharedPreferences store for persisted MAX AI Personality Mode, RGB Edge Light,
+ * Character/Background theme, Wake phrases, App Lock, and Automation defaults.
  */
 class MaxPreferenceStore(ctx: Context) {
 
@@ -245,6 +303,43 @@ class MaxPreferenceStore(ctx: Context) {
         return safe
     }
 
+    fun loadPersonalization(): AssistantPersonalization {
+        val charRaw = prefs.getString(KEY_CHAR_STYLE, CharacterStyle.LIVE2D_HARU.name)
+        val charStyle = CharacterStyle.entries.firstOrNull { it.name == charRaw }
+            ?: CharacterStyle.LIVE2D_HARU
+        val bgRaw = prefs.getString(KEY_BG_THEME, BackgroundTheme.ANIME_HOUSE.name)
+        val bgTheme = BackgroundTheme.entries.firstOrNull { it.name == bgRaw }
+            ?: BackgroundTheme.ANIME_HOUSE
+        val rawPhrases = prefs.getString(KEY_WAKE_PHRASES, null)
+            ?.split("|")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?: listOf("Hey MAX", "Hello MAX", "सुनो मैक्स")
+        return AssistantPersonalization(
+            characterStyle = charStyle,
+            backgroundTheme = bgTheme,
+            wakePhrases = rawPhrases,
+            appLockEnabled = prefs.getBoolean(KEY_APP_LOCK, false),
+            scheduledBackupEnabled = prefs.getBoolean(KEY_SCHEDULED_BACKUP, true),
+            watchmanAlertsEnabled = prefs.getBoolean(KEY_WATCHMAN_ALERTS, true),
+            lowBatteryAlertThreshold = prefs.getInt(KEY_LOW_BATTERY_PCT, 18)
+        ).sanitized()
+    }
+
+    fun savePersonalization(config: AssistantPersonalization): AssistantPersonalization {
+        val safe = config.sanitized()
+        prefs.edit()
+            .putString(KEY_CHAR_STYLE, safe.characterStyle.name)
+            .putString(KEY_BG_THEME, safe.backgroundTheme.name)
+            .putString(KEY_WAKE_PHRASES, safe.wakePhrases.joinToString("|"))
+            .putBoolean(KEY_APP_LOCK, safe.appLockEnabled)
+            .putBoolean(KEY_SCHEDULED_BACKUP, safe.scheduledBackupEnabled)
+            .putBoolean(KEY_WATCHMAN_ALERTS, safe.watchmanAlertsEnabled)
+            .putInt(KEY_LOW_BATTERY_PCT, safe.lowBatteryAlertThreshold)
+            .apply()
+        return safe
+    }
+
     companion object {
         const val PREFS_NAME = "max_assistant_prefs"
         private const val KEY_PERSONALITY = "personality_mode"
@@ -253,5 +348,12 @@ class MaxPreferenceStore(ctx: Context) {
         private const val KEY_RGB_SPEED = "rgb_speed"
         private const val KEY_RGB_BRIGHTNESS = "rgb_brightness"
         private const val KEY_RGB_THICKNESS_DP = "rgb_thickness_dp"
+        private const val KEY_CHAR_STYLE = "character_style"
+        private const val KEY_BG_THEME = "background_theme"
+        private const val KEY_WAKE_PHRASES = "wake_phrases"
+        private const val KEY_APP_LOCK = "app_lock_enabled"
+        private const val KEY_SCHEDULED_BACKUP = "scheduled_backup_enabled"
+        private const val KEY_WATCHMAN_ALERTS = "watchman_alerts_enabled"
+        private const val KEY_LOW_BATTERY_PCT = "low_battery_alert_pct"
     }
 }

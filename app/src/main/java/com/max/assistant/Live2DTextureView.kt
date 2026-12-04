@@ -30,7 +30,7 @@ class Live2DTextureView(
     private var paused = false
 
     init {
-        isOpaque = true
+        isOpaque = false
         surfaceTextureListener = this
     }
 
@@ -156,8 +156,8 @@ class Live2DTextureView(
                 }
                 val gl = eglContext.gl as GL10
 
-                // Commit an immediate background frame first so the surface buffer is ready right away.
-                GLES20.glClearColor(0.106f, 0.082f, 0.188f, 1.0f)
+                // Commit an immediate transparent frame first so background layers show cleanly.
+                GLES20.glClearColor(0.0f, 0.0f, 0.0f, 0.0f)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 egl?.eglSwapBuffers(eglDisplay, eglSurface)
 

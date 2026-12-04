@@ -7,12 +7,15 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -25,29 +28,43 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.max.assistant.ui.theme.MaxCyanIris
+import com.max.assistant.ui.theme.MaxGardenGreen
+import com.max.assistant.ui.theme.MaxPrimary
+import kotlinx.coroutines.delay
 
 /**
- * Displays MAX's high-resolution transparent full-body anime game character illustration
- * when Compose preview/fallback mode is active.
+ * Displays MAX's transparent high-resolution anime character stage directly over the animated
+ * Anime House backdrop when Compose 2D character mode or fallback/Robolectric mode is active.
  *
- * Clearly serves as an ambient-animated 2D illustration preview (breathing float, state lighting,
- * and TTS voice-amplitude aura) rather than a rigged Cubism .moc3 Live2D mesh.
+ * Includes breathing float, gentle head tilt/sway, periodic eye-blink micro-pulse, expression aura,
+ * and TTS voice-amplitude lip-sync scaling.
  */
 @Composable
 fun MaxAvatar(
     haruState: HaruState,
     waving: Boolean,
+    characterStyle: CharacterStyle = CharacterStyle.GOLDEN_AMBER,
     modifier: Modifier = Modifier
 ) {
     val inf = rememberInfiniteTransition(label = "max_anime_character_stage")
     val breathFloat by inf.animateFloat(
-        initialValue = -3f,
-        targetValue = 3f,
+        initialValue = -3.5f,
+        targetValue = 3.5f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 2500, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "breath_float"
+    )
+    val headSwayDeg by inf.animateFloat(
+        initialValue = -1.1f,
+        targetValue = 1.1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "head_sway"
     )
     val auraPulse by inf.animateFloat(
         initialValue = 0.72f,
@@ -59,6 +76,16 @@ fun MaxAvatar(
         label = "aura_pulse"
     )
 
+    var blinking by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(3600L)
+            blinking = true
+            delay(130L)
+            blinking = false
+        }
+    }
+
     val liveAmp = if (haruState == HaruState.SPEAKING) {
         MaxAvatarBridge.getCurrentMouthValue().coerceIn(0f, 1f)
     } else {
@@ -67,35 +94,32 @@ fun MaxAvatar(
 
     val auraColor = when {
         waving || haruState == HaruState.GREETING || haruState == HaruState.HAPPY ->
-            Color(0xFFE8BE5A) // Warm matte gold
+            MaxPrimary
         haruState == HaruState.LISTENING ->
-            Color(0xFF4CD6FF) // Crisp cyan listening ring
+            MaxCyanIris
         haruState == HaruState.SPEAKING ->
-            Color(0xFFD9264E) // Luminous crimson voice pulse
+            Color(0xFFFFB300)
         haruState == HaruState.THINKING ->
-            Color(0xFF8C5EFF) // Royal violet glow
+            MaxGardenGreen
         haruState == HaruState.SAD || haruState == HaruState.ERROR ->
-            Color(0xFF6B6580)
+            Color(0xFF7D7890)
         else ->
-            Color(0xFF6E44CC)
+            MaxPrimary.copy(alpha = 0.85f)
     }
-    val auraAlpha = (0.28f * auraPulse) + (liveAmp * 0.25f)
+    val auraAlpha = (0.30f * auraPulse) + (liveAmp * 0.28f)
+
+    val drawableRes = when (characterStyle) {
+        CharacterStyle.CLASSIC_SILVER -> R.drawable.img_max_girl_fullbody
+        CharacterStyle.GOLDEN_AMBER,
+        CharacterStyle.LIVE2D_HARU -> R.drawable.img_max_golden_girl
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF140F26),
-                        Color(0xFF1E163A),
-                        Color(0xFF110D1F)
-                    )
-                )
-            )
             .drawBehind {
                 val center = Offset(size.width * 0.5f, size.height * 0.44f)
-                val radius = size.minDimension * (0.48f + liveAmp * 0.08f)
+                val radius = size.minDimension * (0.50f + liveAmp * 0.08f)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
@@ -115,17 +139,18 @@ fun MaxAvatar(
     ) {
         val lift = if (waving || haruState == HaruState.GREETING) -6f else 0f
         Image(
-            painter = painterResource(id = R.drawable.img_max_girl_fullbody),
-            contentDescription = stringResource(R.string.cd_avatar_concept_portrait),
+            painter = painterResource(id = drawableRes),
+            contentDescription = stringResource(R.string.cd_avatar),
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .padding(horizontal = 6.dp, vertical = 4.dp)
                 .graphicsLayer {
                     translationY = breathFloat + lift
-                    val subtleScale = 1f + (liveAmp * 0.012f)
+                    rotationZ = if (waving) headSwayDeg * 1.8f else headSwayDeg
+                    val subtleScale = 1f + (liveAmp * 0.015f)
                     scaleX = subtleScale
-                    scaleY = subtleScale
+                    scaleY = if (blinking) subtleScale * 0.996f else subtleScale
                 }
         )
     }

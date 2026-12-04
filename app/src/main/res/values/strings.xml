@@ -96,8 +96,8 @@
     <string name="avatar_preview_toggle_title">नया सिल्वर-हेयर / रेड-आई एनिमेटेड प्रीव्यू</string>
     <string name="avatar_preview_toggle_desc">चालू करने पर नए डिज़ाइन का Compose एनिमेटेड अवतार दिखता है; बंद रखने पर असली Live2D मॉडल चलता है।</string>
     <string name="avatar_concept_art_title">ओरिजिनल कॉन्सेप्ट आर्टवर्क और एक्सप्रेशन शीट</string>
-    <string name="cd_avatar_concept_portrait">सिल्वर-व्हाइट बाल, लाल आँखें और ब्लैक-पर्पल-गोल्ड फ्यूचरिस्टिक आउटफिट में नया MAX एनीमे कैरेक्टर पोर्ट्रेट</string>
-    <string name="cd_avatar_expression_sheet">MAX नए एनीमे कैरेक्टर की Live2D एक्सप्रेशन और A-पोज़ रेफरेंस शीट</string>
+    <string name="cd_avatar_concept_portrait">MAX एनीमे कैरेक्टर पोर्ट्रेट</string>
+    <string name="cd_avatar_expression_sheet">MAX एनीमे कैरेक्टर की Live2D एक्सप्रेशन और A-पोज़ रेफरेंस शीट</string>
     <string name="avatar_cubism_spec_title">Live2D Cubism 4/5 आवश्यक फाइलें (assets/MaxGirl/)</string>
     <string name="avatar_cubism_spec_body">• MaxGirl.model3.json (EyeBlink + LipSync Groups, Head/Body HitAreas)\n• MaxGirl.moc3 (असली Cubism Editor एक्सपोर्ट)\n• MaxGirl.physics3.json (लंबे सिल्वर बालों की फिजिक्स)\n• MaxGirl.2048/texture_00.png (2048x2048 RGBA PNG)\n• expressions/: Idle, Listening, Thinking, Speaking, Happy, Sad, Greeting (.exp3.json)\n• motions/: Idle, Listening, Speaking, Happy, TapBody (.motion3.json)</string>
 
