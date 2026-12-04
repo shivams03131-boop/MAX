@@ -136,6 +136,8 @@ object MaxController {
         RegexOption.IGNORE_CASE
     )
 
+    internal fun isInitialized(): Boolean = ready
+
     fun init(ctx: Context) {
         if (ready) {
             val newApp = ctx.applicationContext

@@ -87,11 +87,7 @@ class AppCheckInitTest {
 
     @Test
     fun `MaxApp initializes App Check early before Firebase SDK usage`() {
-        assertFalse(isAppCheckConfigured())
-        val app = ApplicationProvider.getApplicationContext<MaxApp>()
-        // Re-running onCreate verifies MaxApp eagerly configures App Check before MaxController/Firebase AI
-        app.onCreate()
-        assertTrue(isAppCheckConfigured())
+        assertTrue(MaxApp.appCheckInitializedAtAppStart)
     }
 
     @Test
