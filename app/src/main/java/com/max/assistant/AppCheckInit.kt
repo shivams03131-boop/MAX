@@ -13,7 +13,8 @@ private var appCheckConfigured = false
 
 /**
  * Configures Firebase App Check before Compose UI, ViewModels, or any Firebase AI Logic calls.
- * Must be called from MainActivity.onCreate(savedInstanceState) with the launch intent.
+ * Initialized eagerly from MaxApp.onCreate() and also checked in MainActivity.onCreate()/onNewIntent()
+ * for optional developer launch intent extras in debug builds.
  */
 fun configureAppCheck(context: Context, intent: Intent?) {
     synchronized(appCheckLock) {
@@ -53,15 +54,6 @@ fun ensureAppCheckConfigured(context: Context): Boolean {
         configureAppCheck(context, null)
     }
     return appCheckConfigured
-}
-
-/**
- * Returns the device-local App Check debug secret in debug builds (null in release builds)
- * after ensuring App Check has been initialized. Never logged.
- */
-fun getLocalDebugTokenForSetup(context: Context): String? {
-    ensureAppCheckConfigured(context)
-    return readVariantDebugSecret(context)
 }
 
 internal fun isAppCheckConfigured(): Boolean = appCheckConfigured

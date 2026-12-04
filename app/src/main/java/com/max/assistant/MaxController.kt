@@ -79,7 +79,6 @@ object MaxController {
         val pendingDevicePermission: DeviceControlManager.PermissionKind? = null,
         val deviceStatus: DeviceControlManager.DeviceStatusSnapshot = DeviceControlManager.DeviceStatusSnapshot(),
         val needsNotificationAccess: Boolean = false,
-        val needsAppCheckSetup: Boolean = false,
         val batteryOptimizationIgnored: Boolean = true,
         val voiceSettings: MaxVoice.VoiceSettings = MaxVoice.VoiceSettings(),
         val voiceReport: MaxVoice.VoiceAvailabilityReport = MaxVoice.VoiceAvailabilityReport(),
@@ -231,8 +230,7 @@ object MaxController {
                 _uiState.update {
                     it.copy(
                         errorMessage = null,
-                        canRetrySpeech = false,
-                        needsAppCheckSetup = false
+                        canRetrySpeech = false
                     )
                 }
                 handle(finalText)
@@ -479,7 +477,6 @@ object MaxController {
                 isLoadingAi = false,
                 errorMessage = null,
                 canRetrySpeech = false,
-                needsAppCheckSetup = false,
                 haruState = HaruState.LISTENING
             )
         }
@@ -1402,8 +1399,7 @@ object MaxController {
                 haruState = HaruState.THINKING,
                 isLoadingAi = true,
                 errorMessage = null,
-                pendingComment = null,
-                needsAppCheckSetup = false
+                pendingComment = null
             )
         }
         aiJob = scope.launch {
@@ -1434,12 +1430,7 @@ object MaxController {
                             isLoadingAi = false,
                             haruState = HaruState.ERROR,
                             errorMessage = result.message,
-                            canRetrySpeech = true,
-                            needsAppCheckSetup = BuildConfig.DEBUG && (
-                                result.kind == GeminiBrain.ErrorKind.APP_CHECK ||
-                                    result.kind == GeminiBrain.ErrorKind.TIMEOUT ||
-                                    result.kind == GeminiBrain.ErrorKind.SERVICE_DISABLED
-                                )
+                            canRetrySpeech = true
                         )
                     }
                     postSpeechEmotion = HaruState.ERROR
@@ -1464,8 +1455,7 @@ object MaxController {
                 haruState = initialState,
                 isLoadingAi = true,
                 reply = "",
-                errorMessage = null,
-                needsAppCheckSetup = false
+                errorMessage = null
             )
         }
         aiJob = scope.launch {
@@ -1481,8 +1471,7 @@ object MaxController {
                         lastCommandTimestampMs = System.currentTimeMillis()
                         _uiState.update {
                             it.copy(
-                                isLoadingAi = false,
-                                needsAppCheckSetup = false
+                                isLoadingAi = false
                             )
                         }
                         postSpeechEmotion = result.emotion
@@ -1495,12 +1484,7 @@ object MaxController {
                                 isLoadingAi = false,
                                 haruState = HaruState.ERROR,
                                 errorMessage = result.message,
-                                canRetrySpeech = true,
-                                needsAppCheckSetup = BuildConfig.DEBUG && (
-                                    result.kind == GeminiBrain.ErrorKind.APP_CHECK ||
-                                        result.kind == GeminiBrain.ErrorKind.TIMEOUT ||
-                                        result.kind == GeminiBrain.ErrorKind.SERVICE_DISABLED
-                                    )
+                                canRetrySpeech = true
                             )
                         }
                         postSpeechEmotion = HaruState.ERROR

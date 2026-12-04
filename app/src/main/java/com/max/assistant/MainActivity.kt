@@ -1314,7 +1314,6 @@ private fun TranscriptAndControls(
 
         // Error / Retry Banner
         if (!state.errorMessage.isNullOrBlank() || state.canRetrySpeech) {
-            val ctx = LocalContext.current
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
                 shape = RoundedCornerShape(14.dp),
@@ -1350,10 +1349,6 @@ private fun TranscriptAndControls(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(stringResource(R.string.btn_retry), maxLines = 1)
                         }
-                    }
-                    if (BuildConfig.DEBUG && state.needsAppCheckSetup) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        VariantAppCheckDebugButton(tag = "copy_debug_token_button")
                     }
                 }
             }
@@ -1641,10 +1636,6 @@ private fun VoiceSettingsSheet(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(stringResource(R.string.btn_open_personality_rgb))
-            }
-
-            if (BuildConfig.DEBUG) {
-                VariantAppCheckDebugButton(tag = "settings_copy_debug_token_button")
             }
 
             Row(

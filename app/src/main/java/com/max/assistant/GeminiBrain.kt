@@ -832,9 +832,9 @@ class GeminiBrain(
                 }
                 ErrorKind.APP_CHECK -> if (isDebugBuild) {
                     if (isHindi) {
-                        "Firebase App Check सत्यापन असफल रहा (403)। इस Debug APK के लिए Firebase Console में App Check debug टोकन पंजीकृत करें$suffix।"
+                        "ऐप सुरक्षा सत्यापन (Debug App Check) असफल रहा। कृपया डेवलपर लॉग्स जांचें$suffix।"
                     } else {
-                        "Firebase App Check verification failed (403). Register this debug build's App Check debug token in Firebase Console$suffix."
+                        "App security verification failed in developer debug mode. Check Logcat for App Check status$suffix."
                     }
                 } else {
                     if (isHindi) {

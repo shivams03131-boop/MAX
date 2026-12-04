@@ -225,10 +225,17 @@ class GeminiBrainTest {
             detail = "403",
             isDebugBuild = false
         )
+        val debugAppCheckEn = GeminiBrain.formatErrorMessage(
+            GeminiBrain.ErrorKind.APP_CHECK,
+            isHindi = false,
+            detail = "403",
+            isDebugBuild = true
+        )
         assertTrue(releaseAppCheckEn.contains("Play Integrity"))
         assertFalse(releaseAppCheckEn.contains("debug", ignoreCase = true))
         assertTrue(releaseAppCheckHi.contains("Play Integrity"))
         assertFalse(releaseAppCheckHi.contains("debug", ignoreCase = true))
+        assertFalse(debugAppCheckEn.contains("token", ignoreCase = true))
     }
 
     @Test
