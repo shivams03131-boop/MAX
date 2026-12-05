@@ -611,6 +611,7 @@ object MaxController {
 
     fun cancelPendingContacts() {
         if (_uiState.value.pendingContacts.isEmpty()) return
+        lastCommandNormalized = ""
         _uiState.update { it.copy(pendingContacts = emptyList()) }
         postSpeechEmotion = HaruState.IDLE
         if (ready) {
@@ -623,6 +624,7 @@ object MaxController {
 
     fun confirmPendingCall(useDirectCall: Boolean = false) {
         val pending = _uiState.value.pendingCall ?: return
+        lastCommandNormalized = ""
         _uiState.update { it.copy(pendingCall = null) }
         if (!ready) return
         val isHindi = speech.isHindiSelected()
@@ -669,11 +671,12 @@ object MaxController {
 
     fun cancelPendingCall() {
         if (_uiState.value.pendingCall == null) return
+        lastCommandNormalized = ""
         _uiState.update { it.copy(pendingCall = null) }
         postSpeechEmotion = HaruState.IDLE
         if (ready) {
             say(
-                if (speech.isHindiSelected()) "ठीक है, कॉल रद्द कर दी।"
+                if (speech.isHindiSelected()) "ठीक है, कॉल रद्द कर दिया।"
                 else "Okay, call cancelled."
             )
         }
@@ -761,6 +764,7 @@ object MaxController {
     }
 
     fun launchAppChoice(choice: UniversalAppLauncher.AppChoice) {
+        lastCommandNormalized = ""
         _uiState.update { it.copy(pendingAppChoices = emptyList()) }
         if (!ready) return
         if (UniversalAppLauncher.shouldBlockDuplicateLaunch(choice.packageName)) return
@@ -808,6 +812,7 @@ object MaxController {
 
     fun cancelPendingAppChoices() {
         if (_uiState.value.pendingAppChoices.isEmpty()) return
+        lastCommandNormalized = ""
         _uiState.update { it.copy(pendingAppChoices = emptyList()) }
         postSpeechEmotion = HaruState.IDLE
         say(
@@ -1129,13 +1134,16 @@ object MaxController {
         }
 
         // Priority 2: Awaiting yes/no confirmation for an outgoing phone dial/call.
-        // Never hijack a new call command (e.g., "Mummy ko call karo" after "Papa ko call karo").
+        // Never hijack a new call/app command (e.g., "Mummy ko call karo" after "Papa ko call karo").
         val activePendingCall = _uiState.value.pendingCall
         if (activePendingCall != null) {
             val lower = command.lowercase()
             val strippedLower = CommandRouter.stripLeadingWakePhrase(lower)
-            val isNewCallOrApp = CommandRouter.extractCallTarget(strippedLower) != null ||
-                CommandRouter.extractAppToOpen(strippedLower) != null
+            val isConfirmation = isCallConfirmationResponse(lower)
+            val isNewCallOrApp = !isConfirmation && (
+                CommandRouter.extractCallTarget(strippedLower) != null ||
+                    CommandRouter.extractAppToOpen(strippedLower) != null
+                )
             when {
                 isNewCallOrApp -> {
                     _uiState.update { it.copy(pendingCall = null) }
@@ -1145,9 +1153,9 @@ object MaxController {
                     cancelPendingCall()
                     return
                 }
-                isCallConfirmationResponse(lower) -> {
+                isConfirmation -> {
                     _uiState.update { it.copy(heard = text) }
-                    confirmPendingCall(useDirectCall = false)
+                    confirmPendingCall(useDirectCall = wantsDirectCall(lower))
                     return
                 }
             }
@@ -1376,6 +1384,10 @@ object MaxController {
             }
             is CommandRouter.CommandOutcome.NeedsCallConfirmation -> {
                 val canDirectCall = PhoneActions.hasCallPhonePermission(app)
+                if (_uiState.value.conversationOn && _uiState.value.wakeWordOn) {
+                    awaitingCommand = true
+                    awaitingCommandSinceMs = System.currentTimeMillis()
+                }
                 _uiState.update {
                     it.copy(
                         pendingCall = PendingCall(
@@ -1393,6 +1405,10 @@ object MaxController {
                 say(outcome.prompt)
             }
             is CommandRouter.CommandOutcome.NeedsContactDisambiguation -> {
+                if (_uiState.value.conversationOn && _uiState.value.wakeWordOn) {
+                    awaitingCommand = true
+                    awaitingCommandSinceMs = System.currentTimeMillis()
+                }
                 _uiState.update {
                     it.copy(
                         pendingContacts = outcome.candidates,
@@ -1407,6 +1423,10 @@ object MaxController {
                 draftCommentWithGemini(outcome.platform, outcome.topicHint, outcome.isHindi)
             }
             is CommandRouter.CommandOutcome.NeedsAppDisambiguation -> {
+                if (_uiState.value.conversationOn && _uiState.value.wakeWordOn) {
+                    awaitingCommand = true
+                    awaitingCommandSinceMs = System.currentTimeMillis()
+                }
                 _uiState.update {
                     it.copy(
                         pendingAppChoices = outcome.choices,
@@ -1801,13 +1821,18 @@ object MaxController {
     }
 
     internal fun isCallConfirmationResponse(lower: String): Boolean {
-        if (isAffirmative(lower)) return true
+        if (isAffirmative(lower) || wantsDirectCall(lower)) return true
         val normalized = lower.trim().trimEnd('.', '?', '!', '।')
         return normalized in setOf(
             "call", "dial", "call karo", "dial karo", "call lagao",
             "कॉल", "कॉल करो", "डायल करो", "कॉल लगाओ", "लगाओ", "करो"
         )
     }
+
+    internal fun wantsDirectCall(lower: String): Boolean = listOf(
+        "direct call", "call directly", "call now",
+        "सीधे कॉल", "सीधा कॉल", "डायरेक्ट कॉल", "अभी कॉल करो"
+    ).any { lower.contains(it) }
 
     internal fun isAffirmative(lower: String): Boolean = listOf(
         "yes", "yeah", "yep", "confirm", "do it", "ok", "okay",

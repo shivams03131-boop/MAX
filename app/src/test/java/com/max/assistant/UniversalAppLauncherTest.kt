@@ -294,4 +294,35 @@ class UniversalAppLauncherTest {
         assertFalse(UniversalAppLauncher.shouldBlockDuplicateLaunch("com.spotify.music", nowMs = 2500L))
         UniversalAppLauncher.resetLaunchGuardForTesting()
     }
+
+    @Test
+    fun `Natural Hinglish verbs and Hindi-locale OEM app labels match reliably`() {
+        assertEquals("chrome", CommandRouter.extractAppToOpen("chrome open kar"))
+        assertEquals("whatsapp", CommandRouter.extractAppToOpen("whatsapp chalu kar"))
+        assertEquals("instagram", CommandRouter.extractAppToOpen("instagram khol de"))
+        assertEquals("calculator", CommandRouter.extractAppToOpen("calculator start kar"))
+        assertEquals("maps", CommandRouter.extractAppToOpen("maps को खोलो"))
+        assertEquals("facebook", CommandRouter.extractAppToOpen("facebook ऐप को खोलो"))
+        assertEquals("क्रोम", CommandRouter.extractAppToOpen("ओपन करो क्रोम"))
+
+        // Phone running in Hindi OS locale where PackageManager exposes Devanagari labels
+        val hindiLocaleApps = listOf(
+            UniversalAppLauncher.InstalledAppInfo("com.android.mms", "MmsActivity", "संदेश"),
+            UniversalAppLauncher.InstalledAppInfo("com.android.dialer", "DialerActivity", "फ़ोन"),
+            UniversalAppLauncher.InstalledAppInfo("com.android.settings", "SettingsActivity", "सेटिंग्स"),
+            UniversalAppLauncher.InstalledAppInfo("com.google.android.apps.maps", "MapsActivity", "मैप्स")
+        )
+
+        val msgMatch = UniversalAppLauncher.matchApps("messages", hindiLocaleApps)
+        assertTrue(msgMatch is UniversalAppLauncher.MatchDecision.ExactOrBest)
+        assertEquals("com.android.mms", (msgMatch as UniversalAppLauncher.MatchDecision.ExactOrBest).app.packageName)
+
+        val phoneMatch = UniversalAppLauncher.matchApps("phone", hindiLocaleApps)
+        assertTrue(phoneMatch is UniversalAppLauncher.MatchDecision.ExactOrBest)
+        assertEquals("com.android.dialer", (phoneMatch as UniversalAppLauncher.MatchDecision.ExactOrBest).app.packageName)
+
+        val settingsMatch = UniversalAppLauncher.matchApps("settings", hindiLocaleApps)
+        assertTrue(settingsMatch is UniversalAppLauncher.MatchDecision.ExactOrBest)
+        assertEquals("com.android.settings", (settingsMatch as UniversalAppLauncher.MatchDecision.ExactOrBest).app.packageName)
+    }
 }

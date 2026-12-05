@@ -120,21 +120,28 @@ object UniversalAppLauncher {
         "फोन" to "phone",
         "फ़ोन" to "phone",
         "डायलर" to "phone",
+        "डायल" to "phone",
         "dialer" to "phone",
         "मैसेज" to "messages",
         "मैसेजेस" to "messages",
+        "मैसेजिंग" to "messages",
         "मेसेज" to "messages",
         "संदेश" to "messages",
+        "टेक्स्ट" to "messages",
         "sms" to "messages",
         "एसएमएस" to "messages",
         // Additional popular Hindi pronunciations
         "कॉन्टैक्ट" to "contacts",
         "कॉन्टैक्ट्स" to "contacts",
         "फेसबुक" to "facebook",
+        "फ़ेसबुक" to "facebook",
+        "fb" to "facebook",
+        "एफबी" to "facebook",
         "टेलीग्राम" to "telegram",
         "स्नैपचैट" to "snapchat",
         "गूगल" to "google",
         "जीमेल" to "gmail",
+        "ब्राउज़र" to "browser",
         "स्पॉटिफाई" to "spotify",
         "नेटफ्लिक्स" to "netflix",
         "घड़ी" to "clock",
@@ -165,13 +172,22 @@ object UniversalAppLauncher {
         "उबर" to "uber",
         "ओला" to "ola",
         "ज़ूम" to "zoom",
-        "स्पॉटिफाई" to "spotify",
         "स्पोटिफाई" to "spotify",
         "स्पॉटीफाई" to "spotify",
         "फेस बुक" to "facebook",
         "इंस्टा ग्राम" to "instagram",
         "कैलक्युलेटर" to "calculator"
     )
+
+    private val REVERSE_ALIAS_GROUPS: Map<String, List<String>> by lazy {
+        val grouped = HashMap<String, LinkedHashSet<String>>()
+        for ((aliasKey, targetValue) in HINDI_ENGLISH_ALIASES) {
+            val target = targetValue.lowercase()
+            val bucket = grouped.getOrPut(target) { LinkedHashSet() }
+            bucket.add(aliasKey.lowercase())
+        }
+        grouped.mapValues { it.value.toList() }
+    }
 
     private val NON_APP_QUERY_STOPWORDS = setOf(
         "explain", "explaining", "tell", "write", "about", "what", "why", "how", "when", "where",
@@ -470,6 +486,8 @@ object UniversalAppLauncher {
         val withoutArticle = lower.replace(Regex("^(?:the|my|a|an)\\s+"), "").trim()
             .takeIf { it.isNotBlank() && it != lower }
         val alias = HINDI_ENGLISH_ALIASES[lower] ?: withoutArticle?.let { HINDI_ENGLISH_ALIASES[it] }
+        val canonicalKey = (alias ?: withoutArticle ?: lower).lowercase()
+        val reverseAliases = REVERSE_ALIAS_GROUPS[canonicalKey].orEmpty()
         val transliterated = if (hasDevanagari(lower)) devanagariToLatin(lower) else null
         val diphthongVariants = if (transliterated != null && transliterated.contains(Regex("a+i"))) {
             listOf(
@@ -489,7 +507,10 @@ object UniversalAppLauncher {
                     else -> null
                 }
             }
-        return (listOfNotNull(lower, withoutArticle, alias, transliterated) + diphthongVariants + vendorStripped)
+        return (listOfNotNull(lower, withoutArticle, alias, transliterated) +
+            diphthongVariants +
+            vendorStripped +
+            reverseAliases)
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
@@ -566,7 +587,9 @@ object UniversalAppLauncher {
                 ),
                 ""
             )
+            .replace(Regex("\\s+(?:को|ko)$", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s+(?:app|ऐप|एप|application)$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+(?:को|ko)$", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s+"), " ")
             .trim()
 

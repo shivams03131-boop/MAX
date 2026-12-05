@@ -98,7 +98,15 @@ class SmartContactCallingTest {
         }
     }
 
-    private fun installContactsProvider(rows: List<FakeContactRow>) {
+    data class FakeNicknameRow(
+        val contactId: Long,
+        val nickname: String
+    )
+
+    private fun installContactsProvider(
+        rows: List<FakeContactRow>,
+        nicknames: List<FakeNicknameRow> = emptyList()
+    ) {
         val provider = object : ContentProvider() {
             override fun onCreate(): Boolean = true
             override fun query(
@@ -108,6 +116,29 @@ class SmartContactCallingTest {
                 selectionArgs: Array<out String>?,
                 sortOrder: String?
             ): Cursor {
+                if (uri == ContactsContract.Data.CONTENT_URI) {
+                    val dataCursor = MatrixCursor(
+                        arrayOf(
+                            ContactsContract.Data.CONTACT_ID,
+                            ContactsContract.Data.MIMETYPE,
+                            ContactsContract.Data.DATA1,
+                            ContactsContract.Data.DATA7,
+                            ContactsContract.Data.DATA9
+                        )
+                    )
+                    for (nick in nicknames) {
+                        dataCursor.addRow(
+                            arrayOf(
+                                nick.contactId,
+                                ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE,
+                                nick.nickname,
+                                null,
+                                null
+                            )
+                        )
+                    }
+                    return dataCursor
+                }
                 val cursor = MatrixCursor(
                     arrayOf(
                         ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
@@ -148,7 +179,8 @@ class SmartContactCallingTest {
                 FakeContactRow(2L, "Dad", "9000000001", ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE),
                 FakeContactRow(3L, "Mom", "9000000002", ContactsContract.CommonDataKinds.Phone.TYPE_HOME),
                 FakeContactRow(4L, "Rahul", "9000000003", ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE),
-                FakeContactRow(5L, "Amit", "9000000004", ContactsContract.CommonDataKinds.Phone.TYPE_WORK)
+                FakeContactRow(5L, "Amit", "9000000004", ContactsContract.CommonDataKinds.Phone.TYPE_WORK),
+                FakeContactRow(6L, "Mama", "9000000005", ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
             )
         )
 
@@ -293,9 +325,9 @@ class SmartContactCallingTest {
         assertEquals("9000000001", MaxController.uiState.value.pendingCall?.number)
         assertNull("Call must NOT auto-dial without confirmation", shadowOf(ctx).nextStartedActivity)
 
-        // Step 2: WITHOUT cancelling Papa, user next asks "Mummy ko call karo"
-        // BUG REGRESSION CHECK: Must NOT treat "Mummy ko call karo" as affirmative & dial Papa's 9000000001!
-        MaxController.handleVoiceCommandForTesting("Mummy ko call karo")
+        // Step 2: WITHOUT cancelling Papa, user next asks particle-less "Mummy call karo"
+        // Must NOT treat it as confirmation for Papa's 9000000001!
+        MaxController.handleVoiceCommandForTesting("Mummy call karo")
         assertNull("Must NOT have auto-dialed Papa's number", shadowOf(ctx).nextStartedActivity)
         assertEquals("Mummy", MaxController.uiState.value.pendingCall?.displayName)
         assertEquals("9000000002", MaxController.uiState.value.pendingCall?.number)
@@ -316,5 +348,49 @@ class SmartContactCallingTest {
         assertEquals(Intent.ACTION_DIAL, dialIntent?.action)
         assertEquals("tel:9000000004", dialIntent?.dataString)
         assertNull(MaxController.uiState.value.pendingCall)
+    }
+
+    @Test
+    fun `Case 10 - Particle-less phrases, Android Nickname aliases, word tier priority, and spoken direct call work`() {
+        assertEquals("papa", CommandRouter.extractCallTarget("Papa call karo"))
+        assertEquals("पापा", CommandRouter.extractCallTarget("पापा कॉल करो"))
+        assertEquals("mummy", CommandRouter.extractCallTarget("Mummy phone lagao"))
+        assertEquals("rahul", CommandRouter.extractCallTarget("Rahul ka number dial karo"))
+        assertEquals("अमित", CommandRouter.extractCallTarget("अमित का नंबर लगाओ"))
+        assertEquals("papa", CommandRouter.extractCallTarget("call karo Papa ko"))
+        assertNull(CommandRouter.extractCallTarget("Phone खोलो"))
+        assertNull(CommandRouter.extractCallTarget("phone open karo"))
+        assertNull(CommandRouter.extractCallTarget("phone settings"))
+
+        shadowOf(ctx).grantPermissions(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)
+        installContactsProvider(
+            rows = listOf(
+                FakeContactRow(10L, "Rajesh Verma", "9000000001", ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE),
+                FakeContactRow(11L, "Amit Kumar", "9000000002", ContactsContract.CommonDataKinds.Phone.TYPE_WORK),
+                FakeContactRow(12L, "Namit", "9000000003", ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+            ),
+            nicknames = listOf(
+                FakeNicknameRow(contactId = 10L, nickname = "Papa")
+            )
+        )
+
+        // Contact saved as "Rajesh Verma" with Nickname "Papa" resolves cleanly via "Papa call karo"
+        val nickCall = CommandRouter.handle(ctx, "Papa call karo") as CommandRouter.CommandOutcome.NeedsCallConfirmation
+        assertEquals("Rajesh Verma", nickCall.displayName)
+        assertEquals("9000000001", nickCall.number)
+
+        // "Amit ko call karo" selects whole-word "Amit Kumar" without weak substring "Namit" interference
+        val amitCall = CommandRouter.handle(ctx, "Amit ko call karo") as CommandRouter.CommandOutcome.NeedsCallConfirmation
+        assertEquals("Amit Kumar", amitCall.displayName)
+        assertEquals("9000000002", amitCall.number)
+
+        // Spoken "direct call" places ACTION_CALL when CALL_PHONE is granted
+        shadowOf(ctx).clearNextStartedActivities()
+        MaxController.handleVoiceCommandForTesting("Papa call karo")
+        assertEquals("9000000001", MaxController.uiState.value.pendingCall?.number)
+        MaxController.handleVoiceCommandForTesting("हाँ direct call करो")
+        val directIntent = shadowOf(ctx).nextStartedActivity
+        assertEquals(Intent.ACTION_CALL, directIntent?.action)
+        assertEquals("tel:9000000001", directIntent?.dataString)
     }
 }

@@ -671,22 +671,65 @@ object CommandRouter {
     }
 
     internal fun extractCallTarget(lower: String): String? {
+        val cleaned = lower.trim().lowercase().trimEnd('.', '?', '!', '।', ',')
+        if (cleaned.isBlank()) return null
+
+        val nonCallTokens = setOf(
+            "खोलो", "खोलें", "खोलिए", "खोलिये", "खोल दो", "खोल दे", "चलाओ", "चलाएं", "चला दो",
+            "ओपन", "स्टार्ट", "बंद",
+            "kholo", "khol", "kholna", "open", "launch", "start", "chalao", "chalu",
+            "setting", "settings", "सेटिंग", "सेटिंग्स", "info", "information", "status",
+            "battery", "control", "band", "history", "log", "logs"
+        )
+        val tokenized = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (tokenized.any { it in nonCallTokens }) {
+            // Do not treat app-opening or system phrases (e.g. "phone kholo", "phone info") as contact calls
+            if (tokenized.firstOrNull() in setOf("phone", "फोन", "फ़ोन", "dialer", "डायलर", "call", "कॉल") ||
+                tokenized.lastOrNull() in nonCallTokens
+            ) {
+                return null
+            }
+        }
+
+        val nonContactTargets = setOf(
+            "yes", "yeah", "yep", "ok", "okay", "confirm", "do", "it", "please", "pls", "plz",
+            "haan", "ha", "हाँ", "हां", "जी", "ठीक", "है", "कृपया", "ज़रा", "जरा",
+            "direct", "directly", "seedhe", "seedha", "सीधे", "सीधा", "डायरेक्ट",
+            "now", "abhi", "अभी", "dial", "डायल", "them", "him", "her", "use", "unhe",
+            "inko", "unko", "उसे", "इनको", "उनको", "karo", "kar", "करो", "कर"
+        )
+
         val patterns = listOf(
-            Regex("(.+?)\\s*(?:को|पर|पे)\\s*(?:कॉल|फोन|फ़ोन|डायल|call|phone|dial)(?:\\s*(?:करो|करें|करना|कर दो|करिए|कीजिए|लगाओ|लगाएं|लगा दो|लगाइए|मिलाओ))?"),
-            Regex("(.+?)\\s+(?:ko|par|pe)\\s+(?:call|phone|dial)(?:\\s+(?:karo|karna|kar do|lagao|laga do|milaao))?"),
-            Regex("(?:make\\s+a\\s+)?(?:call|phone|dial)(?:\\s+to)?\\s+(.+)"),
-            Regex("(?:कॉल|फोन|फ़ोन|डायल)\\s*(?:लगाओ|करो|कीजिए|करें|मिलाओ)?\\s+(.+)")
+            Regex("^(.+?)\\s*(?:को|पर|पे|ko|par|pe)\\s*(?:कॉल|फोन|फ़ोन|डायल|call|phone|dial)(?:\\s*(?:करो|करें|करना|कर दो|करिए|कीजिए|करदे|कर|लगाओ|लगाएं|लगा दो|लगाइए|लगा|मिलाओ|karo|karna|kar do|kardo|kar|lagao|laga do|milaao|kijiye))?$"),
+            Regex("^(.+?)\\s+(?:का\\s*नंबर|नंबर|ka\\s*number|number)\\s+(?:कॉल|फोन|फ़ोन|डायल|लगाओ|मिलाओ|call|phone|dial)(?:\\s+(?:करो|कर दो|लगाओ|karo|kar do|lagao|kar))?$"),
+            Regex("^(.+?)\\s+(?:कॉल|फोन|फ़ोन|डायल|call|phone|dial)\\s+(?:करो|करें|करना|कर दो|करिए|कीजिए|करदे|कर|लगाओ|लगाएं|लगा दो|लगाइए|लगा|मिलाओ|karo|karna|kar do|kardo|kar|lagao|laga do|milaao|kijiye)$"),
+            Regex("^(?:कॉल|फोन|फ़ोन|डायल)\\s*(?:लगाओ|करो|कीजिए|करें|मिलाओ|कर दो|कर)?\\s+(.+)$"),
+            Regex("^(?:make\\s+a\\s+)?(?:call|phone|dial)(?:\\s+(?:karo|kar do|kardo|lagao|laga do|kar|to))?\\s+(.+)$")
         )
         for (p in patterns) {
-            val match = p.find(lower)?.groupValues?.getOrNull(1)?.trim()
+            val rawMatch = p.find(cleaned)?.groupValues?.getOrNull(1)?.trim()
                 ?.removeSuffix(" का नंबर")
                 ?.removeSuffix(" नंबर")
                 ?.removeSuffix(" number")
                 ?.removeSuffix(" on phone")
                 ?.removeSuffix(" on mobile")
+                ?.removeSuffix(" को")
+                ?.removeSuffix(" पर")
+                ?.removeSuffix(" पे")
+                ?.removeSuffix(" ko")
+                ?.removeSuffix(" par")
+                ?.removeSuffix(" pe")
                 ?.removePrefix("to ")
+                ?.removePrefix("karo ")
+                ?.removePrefix("lagao ")
+                ?.removePrefix("करो ")
+                ?.removePrefix("लगाओ ")
                 ?.trim()
-            if (!match.isNullOrBlank()) return match
+                ?: continue
+            val candidate = rawMatch.split(Regex("\\s+"))
+                .filter { it.isNotBlank() && it !in nonContactTargets }
+                .joinToString(" ")
+            if (candidate.isNotBlank() && candidate !in nonCallTokens) return candidate
         }
         return null
     }
@@ -764,13 +807,13 @@ object CommandRouter {
     }
 
     internal fun extractAppToOpen(lower: String): String? {
-        val cleanedInput = lower.trim().trimEnd('.', '?', '!', '।')
+        val cleanedInput = lower.trim().trimEnd('.', '?', '!', '।', ',')
             .replace(Regex("^(?:please|pls|plz|कृपया|ज़रा|जरा)\\s+"), "")
             .replace(Regex("\\s+(?:please|pls|plz|कृपया|ना)$"), "")
             .trim()
         val patterns = listOf(
-            Regex("^(.+?)\\s+(?:खोलो|खोलें|खोलिए|खोलिये|खोल दो|खोल दीजिए|खोलना है|खोल|चलाओ|चलाएं|चला दो|चालू करो|चालू कर दो|ओपन करो|ओपन करें|ओपन कर दो|ओपन|स्टार्ट करो|स्टार्ट|kholo|khol do|kholiye|khol|chala do|chalao|chalu karo|open karo|open kar do|open करो|open कर दो|start karo|start करो|launch karo|launch करो|on karo)$"),
-            Regex("^(?:open karo|open kar do|kholo|kholiye|khol do|chalu karo|chalao|launch karo|start karo|open|launch|start|खोलो|खोलें|खोलिए|खोलिये|खोल दो|चलाओ|चलाएं)\\s+(.+)$"),
+            Regex("^(.+?)\\s+(?:खोलो|खोलें|खोलिए|खोलिये|खोल दो|खोल दे|खोल दीजिए|खोलना है|खोल|चलाओ|चलाएं|चला दो|चला दे|चला दीजिए|चालू करो|चालू कर दो|चालू कर|ओपन करो|ओपन करें|ओपन कर दो|ओपन करदे|ओपन कर|ओपन|स्टार्ट करो|स्टार्ट कर|स्टार्ट|लॉन्च करो|लॉन्च कर|kholo|khol do|khol de|kholiye|khol|chala do|chala de|chalao|chalu karo|chalu kardo|chalu kar|open karo|open kar do|open kardo|open kijiye|open kar|open करो|open कर दो|open कर|start karo|start kardo|start kar|start करो|launch karo|launch kar|launch करो|on karo|on kar)$"),
+            Regex("^(?:open karo|open kar do|open kardo|open kar|open kijiye|kholo|kholiye|khol do|khol de|chalu karo|chalu kar|chalao|chala do|launch karo|launch kar|start karo|start kar|open|launch|start|खोलो|खोलें|खोलिए|खोलिये|खोल दो|चलाओ|चलाएं|ओपन करो|ओपन|चालू करो|स्टार्ट करो|लॉन्च करो)\\s+(.+)$"),
             Regex("^([\\p{L}\\p{N}&+'._-]+(?:\\s+[\\p{L}\\p{N}&+'._-]+){0,2})\\s+(?:open|launch|start)$")
         )
         for ((index, p) in patterns.withIndex()) {
@@ -814,8 +857,9 @@ object CommandRouter {
     private fun isHinglish(lower: String): Boolean {
         val padded = " $lower "
         return listOf(
-            " kholo ", " karo ", " batao ", " mujhe ", " lagao ", " chalu ", " band ",
-            " sunao ", " padho ", " badhao ", " kam ", " roko ", " chalao ", " ko ", " par ", " likho "
+            " kholo ", " khol ", " karo ", " kardo ", " kar ", " batao ", " mujhe ",
+            " lagao ", " chalu ", " band ", " sunao ", " padho ", " badhao ",
+            " kam ", " roko ", " chalao ", " ko ", " par ", " likho "
         ).any { padded.contains(it) }
     }
 }

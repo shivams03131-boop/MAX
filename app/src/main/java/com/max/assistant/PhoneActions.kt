@@ -119,10 +119,20 @@ object PhoneActions {
 
     fun openSettingsDetailed(ctx: Context, isHindi: Boolean = true): LaunchAttemptResult {
         val intent = Intent(Settings.ACTION_SETTINGS)
-        return if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, intent)) {
-            launchWithOutcome(ctx, "Settings", "com.android.settings", intent, isHindi)
-        } else {
-            LaunchAttemptResult.Failed
+        if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, intent)) {
+            val res = launchWithOutcome(ctx, "Settings", "com.android.settings", intent, isHindi)
+            if (res !is LaunchAttemptResult.Failed) return res
+        }
+        return when (val appOut = openAppDetailed(ctx, "settings", isHindi)) {
+            is UniversalAppLauncher.LaunchOutcome.Launched -> LaunchAttemptResult.Launched
+            is UniversalAppLauncher.LaunchOutcome.BlockedByBackgroundRestriction ->
+                LaunchAttemptResult.BlockedInBackground(
+                    label = appOut.appLabel,
+                    notificationPosted = appOut.notificationPosted,
+                    isLockScreen = appOut.isLockScreen,
+                    reasonDetail = appOut.reasonDetail
+                )
+            else -> LaunchAttemptResult.Failed
         }
     }
 
@@ -339,17 +349,17 @@ object PhoneActions {
 
     private val CONTACT_ALIAS_GROUPS: List<Set<String>> = listOf(
         setOf(
-            "papa", "paapa", "pappa", "dad", "daddy", "father", "pitaji", "pita ji", "abbu", "baba",
-            "पापा", "पप्पा", "डैड", "डैडी", "पिताजी", "पापजी"
+            "papa", "paapa", "paapaa", "pappa", "dad", "daddy", "father", "pitaji", "pita ji",
+            "abbu", "baba", "पापा", "पप्पा", "डैड", "डैडी", "पिताजी", "पापजी"
         ),
         setOf(
-            "mummy", "mammi", "mummi", "mom", "mommy", "mother", "maa", "ma", "mumma", "mama",
+            "mummy", "mammi", "mummi", "mom", "mommy", "mother", "maa", "ma", "mumma",
             "ammi", "mataji", "mata ji", "मम्मी", "मम्मा", "माँ", "मां", "मॉम", "माताजी"
         ),
         setOf("bhai", "bhaiya", "bro", "brother", "भाई", "भैया"),
         setOf("didi", "sister", "sis", "दीदी", "बहन"),
         setOf("chacha", "uncle", "चाचा", "अंकल"),
-        setOf("mama", "मामा"),
+        setOf("mama", "mamaji", "mama ji", "मामा", "मामाजी", "maama", "maamaa"),
         setOf("dada", "grandpa", "grandfather", "दादा", "दादाजी"),
         setOf("dadi", "grandma", "grandmother", "दादी", "दादीजी"),
         setOf("nana", "नाना", "नानाजी"),
@@ -437,14 +447,19 @@ object PhoneActions {
 
         if (rows.isEmpty()) return emptyList()
 
-        // Score every row strictly; never return unrelated contacts or fallback row 0.
+        val contactAliasesById = queryContactAliasesById(ctx)
+
+        // Score every row strictly against DISPLAY_NAME, configured Nickname/Phonetic aliases, and number;
+        // never return unrelated contacts or fallback row 0.
         data class ScoredRow(val candidate: ContactCandidate, val score: Int)
         val scored = mutableListOf<ScoredRow>()
         for (row in rows) {
+            val extraAliases = if (row.contactId > 0L) contactAliasesById[row.contactId].orEmpty() else emptyList()
             val score = scoreContactMatch(
                 queryVariants = queryVariants,
                 queryDigits = queryDigits,
                 contactDisplayName = row.displayName,
+                contactAliases = extraAliases,
                 contactNumber = row.number
             )
             if (score > 0) {
@@ -499,16 +514,94 @@ object PhoneActions {
         )
 
         val topScore = sortedCandidates.first().score
-        // Exact/alias-exact tier (or exact same person's multiple numbers) takes precedence over longer partial matches
+        // Exact and exact-alias tier outranks fuzzy phonetic matches
+        if (topScore >= SCORE_CONTACT_ALIAS_EXACT) {
+            return sortedCandidates
+                .filter { it.score >= SCORE_CONTACT_ALIAS_EXACT }
+                .map { it.candidate }
+        }
+        // Phonetic-exact tier takes precedence over longer partial matches
         if (topScore >= SCORE_CONTACT_PHONETIC_EXACT) {
-            val exactTier = sortedCandidates.filter { it.score >= SCORE_CONTACT_PHONETIC_EXACT }
-            return exactTier.map { it.candidate }
+            return sortedCandidates
+                .filter { it.score >= SCORE_CONTACT_PHONETIC_EXACT }
+                .map { it.candidate }
+        }
+        // Whole-word match (e.g., "Amit Kumar" for "Amit") outranks weak substring matches (e.g., "Namit")
+        if (topScore >= SCORE_CONTACT_WORD_EXACT) {
+            return sortedCandidates
+                .filter { it.score >= SCORE_CONTACT_WORD_EXACT }
+                .map { it.candidate }
         }
         return sortedCandidates.map { it.candidate }
     }
 
+    /**
+     * Queries ContactsContract.Data for Nickname and Phonetic names keyed by CONTACT_ID so contacts
+     * saved under full names (e.g. "Rajesh Verma" with Nickname "Papa") resolve accurately.
+     * Guards column indices strictly so test ContentProviders lacking Data columns stay unaffected.
+     */
+    private fun queryContactAliasesById(ctx: Context): Map<Long, List<String>> {
+        val aliases = HashMap<Long, MutableSet<String>>()
+        val projection = arrayOf(
+            ContactsContract.Data.CONTACT_ID,
+            ContactsContract.Data.MIMETYPE,
+            ContactsContract.Data.DATA1,
+            ContactsContract.Data.DATA7,
+            ContactsContract.Data.DATA9
+        )
+        val selection = "${ContactsContract.Data.MIMETYPE} IN (?, ?)"
+        val selectionArgs = arrayOf(
+            ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
+        )
+        try {
+            ctx.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(ContactsContract.Data.CONTACT_ID)
+                val mimeIdx = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
+                if (idIdx < 0 || mimeIdx < 0) return emptyMap()
+
+                val data1Idx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
+                val data7Idx = cursor.getColumnIndex(ContactsContract.Data.DATA7)
+                val data9Idx = cursor.getColumnIndex(ContactsContract.Data.DATA9)
+
+                var count = 0
+                while (cursor.moveToNext() && count < 10_000) {
+                    count++
+                    val contactId = cursor.getLong(idIdx)
+                    if (contactId <= 0L) continue
+                    val mime = cursor.getString(mimeIdx)?.trim().orEmpty()
+                    val bucket = aliases.getOrPut(contactId) { LinkedHashSet() }
+                    when (mime) {
+                        ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE -> {
+                            val nick = if (data1Idx >= 0) cursor.getString(data1Idx)?.trim().orEmpty() else ""
+                            if (nick.isNotBlank()) bucket.add(nick)
+                        }
+                        ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE -> {
+                            val pGiven = if (data7Idx >= 0) cursor.getString(data7Idx)?.trim().orEmpty() else ""
+                            val pFamily = if (data9Idx >= 0) cursor.getString(data9Idx)?.trim().orEmpty() else ""
+                            if (pGiven.isNotBlank()) bucket.add(pGiven)
+                            if (pFamily.isNotBlank()) bucket.add(pFamily)
+                            if (pGiven.isNotBlank() && pFamily.isNotBlank()) {
+                                bucket.add("$pGiven $pFamily")
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            return emptyMap()
+        }
+        return aliases.mapValues { it.value.toList() }
+    }
+
     internal fun cleanSpokenContactName(raw: String): String {
-        var cleaned = raw.trim()
+        val cleaned = raw.trim()
             .trimEnd('.', '?', '!', '।', ',')
             .replace(Regex("^(?:please|pls|plz|कृपया|ज़रा|जरा)\\s+", RegexOption.IGNORE_CASE), "")
             .replace(Regex("^(?:my|mere|मेरा|मेरी|मेरे|to)\\s+", RegexOption.IGNORE_CASE), "")
@@ -520,22 +613,33 @@ object PhoneActions {
         return cleaned
     }
 
-    internal fun buildContactQueryVariants(cleaned: String): List<String> {
+    internal data class ContactQueryVariants(
+        val primaryQuery: String,
+        val directVariants: Set<String>,
+        val allVariants: List<String>
+    )
+
+    internal fun buildContactQueryVariants(cleaned: String): ContactQueryVariants {
         val lower = cleaned.lowercase().trim()
-        val variants = LinkedHashSet<String>()
+        val directVariants = LinkedHashSet<String>()
+        val allVariants = LinkedHashSet<String>()
         fun addWithAliasAndTranslit(term: String) {
             val t = term.trim().lowercase()
             if (t.isBlank()) return
-            variants.add(t)
+            directVariants.add(t)
+            allVariants.add(t)
             if (UniversalAppLauncher.hasDevanagari(t)) {
                 val translit = UniversalAppLauncher.devanagariToLatin(t).trim().lowercase()
-                if (translit.isNotBlank()) variants.add(translit)
+                if (translit.isNotBlank()) {
+                    directVariants.add(translit)
+                    allVariants.add(translit)
+                }
             }
             for (group in CONTACT_ALIAS_GROUPS) {
                 if (t in group || (UniversalAppLauncher.hasDevanagari(t) &&
                         UniversalAppLauncher.devanagariToLatin(t) in group)
                 ) {
-                    variants.addAll(group)
+                    allVariants.addAll(group)
                 }
             }
         }
@@ -545,24 +649,20 @@ object PhoneActions {
         if (tokens.size >= 2 && tokens.last() in CONTACT_HONORIFICS) {
             addWithAliasAndTranslit(tokens.dropLast(1).joinToString(" "))
         }
-        return variants.toList()
+        return ContactQueryVariants(
+            primaryQuery = lower,
+            directVariants = directVariants,
+            allVariants = allVariants.toList()
+        )
     }
 
     private fun scoreContactMatch(
-        queryVariants: List<String>,
+        queryVariants: ContactQueryVariants,
         queryDigits: String,
         contactDisplayName: String,
+        contactAliases: List<String> = emptyList(),
         contactNumber: String
     ): Int {
-        val nameLower = contactDisplayName.lowercase().trim()
-        val nameLatin = if (UniversalAppLauncher.hasDevanagari(nameLower)) {
-            UniversalAppLauncher.devanagariToLatin(nameLower).lowercase().trim()
-        } else {
-            nameLower
-        }
-        val namePhonetic = UniversalAppLauncher.phoneticKey(nameLower)
-        val nameTokens = nameLower.split(Regex("[\\s._-]+")).filter { it.isNotBlank() }
-        val nameLatinTokens = nameLatin.split(Regex("[\\s._-]+")).filter { it.isNotBlank() }
         val contactDigits = normalizeNumberForDedup(contactNumber)
 
         if (queryDigits.length >= 4 && contactDigits.isNotBlank()) {
@@ -572,33 +672,52 @@ object PhoneActions {
             }
         }
 
-        var bestScore = 0
-        for (q in queryVariants) {
-            val qCompact = q.replace(Regex("[^\\p{L}\\p{N}]"), "")
-            val nCompact = nameLower.replace(Regex("[^\\p{L}\\p{N}]"), "")
-            val lCompact = nameLatin.replace(Regex("[^a-z0-9]"), "")
-            val qPhonetic = UniversalAppLauncher.phoneticKey(q)
+        val candidateNames = (listOf(contactDisplayName) + contactAliases)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
 
-            val isPrimaryQuery = q == queryVariants.firstOrNull()
-            val score = when {
-                nameLower == q || nameLatin == q ->
-                    if (isPrimaryQuery) SCORE_CONTACT_EXACT else SCORE_CONTACT_ALIAS_EXACT
-                qCompact.isNotEmpty() && (nCompact == qCompact || lCompact == qCompact) ->
-                    SCORE_CONTACT_ALIAS_EXACT
-                qPhonetic.length >= 3 && namePhonetic.isNotEmpty() && namePhonetic == qPhonetic ->
-                    SCORE_CONTACT_PHONETIC_EXACT
-                q.length >= 3 && (
-                    nameTokens.any { it == q || UniversalAppLauncher.phoneticKey(it) == qPhonetic } ||
-                        nameLatinTokens.any { it == q || UniversalAppLauncher.phoneticKey(it) == qPhonetic }
-                    ) ->
-                    SCORE_CONTACT_WORD_EXACT
-                qCompact.length >= 3 && (nCompact.startsWith(qCompact) || lCompact.startsWith(qCompact)) ->
-                    SCORE_CONTACT_PREFIX
-                qCompact.length >= 3 && (nCompact.contains(qCompact) || lCompact.contains(qCompact)) ->
-                    SCORE_CONTACT_CONTAINS
-                else -> 0
+        var bestScore = 0
+        for ((nameIdx, candidateName) in candidateNames.withIndex()) {
+            val isNicknameAlias = nameIdx > 0
+            val nameLower = candidateName.lowercase()
+            val nameLatin = if (UniversalAppLauncher.hasDevanagari(nameLower)) {
+                UniversalAppLauncher.devanagariToLatin(nameLower).lowercase().trim()
+            } else {
+                nameLower
             }
-            if (score > bestScore) bestScore = score
+            val namePhonetic = UniversalAppLauncher.phoneticKey(nameLower)
+            val nameTokens = nameLower.split(Regex("[\\s._-]+")).filter { it.isNotBlank() }
+            val nameLatinTokens = nameLatin.split(Regex("[\\s._-]+")).filter { it.isNotBlank() }
+
+            for (q in queryVariants.allVariants) {
+                val qCompact = q.replace(Regex("[^\\p{L}\\p{N}]"), "")
+                val nCompact = nameLower.replace(Regex("[^\\p{L}\\p{N}]"), "")
+                val lCompact = nameLatin.replace(Regex("[^a-z0-9]"), "")
+                val qPhonetic = UniversalAppLauncher.phoneticKey(q)
+
+                val isPrimaryQuery = q == queryVariants.primaryQuery
+                val isDirectQuery = q in queryVariants.directVariants
+                val score = when {
+                    nameLower == q || nameLatin == q ->
+                        if (isPrimaryQuery && !isNicknameAlias) SCORE_CONTACT_EXACT else SCORE_CONTACT_ALIAS_EXACT
+                    qCompact.isNotEmpty() && (nCompact == qCompact || lCompact == qCompact) ->
+                        SCORE_CONTACT_ALIAS_EXACT
+                    isDirectQuery && qPhonetic.length >= 3 && namePhonetic.isNotEmpty() && namePhonetic == qPhonetic ->
+                        SCORE_CONTACT_PHONETIC_EXACT
+                    q.length >= 3 && (
+                        nameTokens.any { it == q || (isDirectQuery && UniversalAppLauncher.phoneticKey(it) == qPhonetic) } ||
+                            nameLatinTokens.any { it == q || (isDirectQuery && UniversalAppLauncher.phoneticKey(it) == qPhonetic) }
+                        ) ->
+                        SCORE_CONTACT_WORD_EXACT
+                    qCompact.length >= 3 && (nCompact.startsWith(qCompact) || lCompact.startsWith(qCompact)) ->
+                        SCORE_CONTACT_PREFIX
+                    qCompact.length >= 3 && (nCompact.contains(qCompact) || lCompact.contains(qCompact)) ->
+                        SCORE_CONTACT_CONTAINS
+                    else -> 0
+                }
+                if (score > bestScore) bestScore = score
+            }
         }
         return bestScore
     }
