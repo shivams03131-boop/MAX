@@ -4,10 +4,16 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      require_signed_release:
+        description: 'Fail workflow if release signing secrets are not configured'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build:
-    name: Build Debug APK & Run Unit Tests
+    name: Build, Test & Package Release AAB
     runs-on: ubuntu-latest
 
     steps:
@@ -71,15 +77,30 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Verify google-services.json presence
+      - name: Verify Firebase project and package linkage
         run: |
           echo "Checking Firebase config in workspace: $(pwd) (branch: ${GITHUB_REF_NAME:-unknown})"
           if [ ! -s app/google-services.json ]; then
             echo "::error::Missing or empty app/google-services.json in $(pwd). Commit and push app/google-services.json to enable the Google Services Gradle plugin."
-            ls -la app/ || true
             exit 1
           fi
-          echo "Found app/google-services.json."
+          python3 - <<'PY'
+          import json, sys
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          project_id = data.get("project_info", {}).get("project_id")
+          pkgs = [
+              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              for c in data.get("client", [])
+          ]
+          if project_id != "max-ai-ff190":
+              print(f"::error::Unexpected Firebase project_id '{project_id}'; expected 'max-ai-ff190'.")
+              sys.exit(1)
+          if "com.aistudio.maxassistant.kxmpzq" not in pkgs:
+              print(f"::error::Package 'com.aistudio.maxassistant.kxmpzq' not found in google-services.json: {pkgs}")
+              sys.exit(1)
+          print(f"Verified google-services.json: project_id={project_id}, package=com.aistudio.maxassistant.kxmpzq")
+          PY
 
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
@@ -106,18 +127,24 @@ jobs:
 
       - name: Prepare Release upload keystore from GitHub Secrets
         id: release_signing
+        shell: bash
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          REQUIRE_SIGNED: ${{ inputs.require_signed_release == true }}
         run: |
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_ALIAS" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
             KEYSTORE_FILE="$RUNNER_TEMP/release-upload.jks"
-            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
+            keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$RELEASE_STORE_PASSWORD" -alias "$RELEASE_KEY_ALIAS" | grep -E "Alias name:|SHA1:|SHA256:"
             echo "RELEASE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
             echo "configured=true" >> "$GITHUB_OUTPUT"
-            echo "Release upload keystore prepared in temporary runner storage."
+            echo "Release upload keystore validated in temporary runner storage."
+          elif [ "$REQUIRE_SIGNED" = "true" ]; then
+            echo "::error::Missing one or more required GitHub Actions secrets: RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD."
+            exit 1
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
             echo "::warning::Release signing secrets (RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD) are not configured; building unsigned release artifacts only."
@@ -130,10 +157,45 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
 
-      - name: Verify Signed Release AAB
+      - name: Verify Release App Check Isolation (No Debug Provider)
+        run: |
+          python3 - <<'PY'
+          import sys, zipfile
+          aab_path = "app/build/outputs/bundle/release/app-release.aab"
+          with zipfile.ZipFile(aab_path) as z:
+              dex_names = [n for n in z.namelist() if n.endswith(".dex")]
+              if not dex_names:
+                  print("::error::No DEX files found inside Release AAB.")
+                  sys.exit(1)
+              dex_bytes = [z.read(n) for n in dex_names]
+              has_play_integrity = any(b"PlayIntegrityAppCheckProviderFactory" in d for d in dex_bytes)
+              has_debug_factory = any(b"DebugAppCheckProviderFactory" in d for d in dex_bytes)
+              has_debug_pkg = any(b"firebase.appcheck.debug" in d for d in dex_bytes)
+              has_debug_extra = any(b"FIREBASE_APPCHECK_DEBUG_TOKEN" in d for d in dex_bytes)
+          print(f"Release AAB check -> PlayIntegrity={has_play_integrity}, DebugFactory={has_debug_factory}, DebugPkg={has_debug_pkg}, DebugExtra={has_debug_extra}")
+          if not has_play_integrity or has_debug_factory or has_debug_pkg or has_debug_extra:
+              print("::error::Release AAB App Check isolation check failed.")
+              sys.exit(1)
+          PY
+
+      - name: Verify Signed Release AAB and APK
         if: steps.release_signing.outputs.configured == 'true'
         run: |
-          jarsigner -verify -strict app/build/outputs/bundle/release/app-release.aab
+          AAB_PATH="app/build/outputs/bundle/release/app-release.aab"
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          VERIFY_OUT="$(jarsigner -verify -strict "$AAB_PATH")"
+          echo "$VERIFY_OUT"
+          if echo "$VERIFY_OUT" | grep -qi "unsigned"; then
+            echo "::error::Release AAB is unsigned!"
+            exit 1
+          fi
+          if ! echo "$VERIFY_OUT" | grep -qi "jar verified"; then
+            echo "::error::Release AAB jarsigner verification did not report 'jar verified'."
+            exit 1
+          fi
+          keytool -printcert -jarfile "$AAB_PATH" | grep -E "Owner:|SHA1:|SHA256:"
+          APKSIGNER_BIN="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/36.0.0/apksigner"
+          "$APKSIGNER_BIN" verify --print-certs "$APK_PATH"
 
       - name: Clean up temporary Release keystore
         if: always()
@@ -145,4 +207,12 @@ jobs:
         with:
           name: MAX-release-aab-signed
           path: app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+
+      - name: Upload Signed Release APK Artifact
+        if: steps.release_signing.outputs.configured == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: MAX-release-apk-signed
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

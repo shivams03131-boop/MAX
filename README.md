@@ -15,5 +15,7 @@ MAX is a bilingual (Hindi, Hinglish, and English) Android voice assistant built 
 - Enable **MAX** in Android **Accessibility Settings** for screen gestures and background app launching.
 - Optionally enable **MAX Notification Reader** in Android **Notification Access Settings** to ask MAX to read notifications.
 
-## GitHub Actions APK Build
-The workflow at `.github/workflows/build.yml` runs `:app:testDebugUnitTest` and `:app:assembleDebug` on every push or manual `workflow_dispatch` trigger and uploads `app-debug.apk` as a downloadable artifact. If `app/google-services.json` is not committed to your repository, add its contents as a GitHub Actions repository secret named `GOOGLE_SERVICES_JSON` (raw JSON) or `GOOGLE_SERVICES_JSON_BASE64` (base64-encoded).
+## GitHub Actions APK / Signed AAB Build & Play Distribution
+- The workflow at `.github/workflows/build.yml` runs `:app:testDebugUnitTest`, builds `:app:assembleDebug` (`MAX-debug-apk`), and packages `:app:assembleRelease` / `:app:bundleRelease` with automated Release DEX App Check isolation checks (`PlayIntegrityAppCheckProviderFactory` only; no debug provider).
+- Configure repository secrets **`RELEASE_KEYSTORE_BASE64`**, **`RELEASE_STORE_PASSWORD`**, **`RELEASE_KEY_ALIAS`**, and **`RELEASE_KEY_PASSWORD`** to produce and strictly verify **`MAX-release-aab-signed`** (`app-release.aab`) and **`MAX-release-apk-signed`** (`app-release.apk`).
+- Follow [`docs/PLAY_INTERNAL_TESTING.md`](docs/PLAY_INTERNAL_TESTING.md) for Google Play Console Internal Testing rollout, Play App Signing SHA-256 linkage in Firebase project `max-ai-ff190`, and Play Integrity App Check verification.

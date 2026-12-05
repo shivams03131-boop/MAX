@@ -1,0 +1,120 @@
+# MAX AI – Production Release & Play Console Internal Testing Guide
+
+This guide documents how to sign, verify, distribute, and validate **MAX AI** (`com.aistudio.maxassistant.kxmpzq`) through **Google Play Console Internal Testing** using **Firebase project `max-ai-ff190`** and **Firebase App Check (Play Integrity)**.
+
+---
+
+## 1. Verified App & Security Architecture
+
+- **Application ID**: `com.aistudio.maxassistant.kxmpzq` (`versionCode = 1`, `versionName = "1.0"`)
+- **Firebase Project**: `max-ai-ff190` (Project Number `828011938720`, App ID `1:828011938720:android:bc5970f0d7de67b0a79ac5` in `app/google-services.json`)
+- **App Check Variant Isolation**:
+  - **Debug (`app/src/debug/...`)**: Uses `firebase-appcheck-debug` (`DebugAppCheckProviderFactory`) for developer/CI testing only.
+  - **Release (`app/src/release/...`)**: Uses `firebase-appcheck-playintegrity` (`PlayIntegrityAppCheckProviderFactory`) exclusively. `firebase-appcheck-debug` and `FIREBASE_APPCHECK_DEBUG_TOKEN` are **excluded** from Release compilation and Release `.dex` bytecode.
+  - **Initialization Order**: `MaxApp.onCreate()` calls `ensureAppCheckConfigured(this)` before Compose UI, `MaxController`, `GeminiBrain`, or `ImageGenManager`.
+  - **Zero Debug Token Exposure**: Production UI and error messages never display or request Debug Tokens from users.
+
+---
+
+## 2. Create Your Upload Keystore (Once, Outside Git)
+
+> **Important:** Never commit `.jks`, `.keystore`, `.p12`, passwords, or private keys to Git. Store your keystore and passwords in an encrypted password manager / vault. `.gitignore` already excludes `*.jks`, `*.p12`, `*release*.keystore`, and `upload-keystore*`.
+
+Generate an upload keystore on your trusted machine:
+
+```bash
+keytool -genkeypair -v \
+  -keystore max-upload-keystore.jks \
+  -alias max-upload \
+  -keyalg RSA \
+  -keysize 2048 \
+  -validity 10000
+```
+
+Inspect and copy the **public** SHA-1 and SHA-256 fingerprints for reference:
+
+```bash
+keytool -list -v -keystore max-upload-keystore.jks -alias max-upload | grep -E "SHA1:|SHA256:"
+```
+
+Encode the keystore as single-line Base64 (for GitHub Actions):
+
+- **Linux / macOS**:
+  ```bash
+  base64 -i max-upload-keystore.jks | tr -d '\n'
+  ```
+- **PowerShell (Windows)**:
+  ```powershell
+  [Convert]::ToBase64String([IO.File]::ReadAllBytes("max-upload-keystore.jks"))
+  ```
+
+---
+
+## 3. Configure GitHub Actions Secrets & Build Signed Release AAB
+
+In your GitHub repository go to **Settings → Secrets and variables → Actions → Repository secrets** and add:
+
+| Secret Name | Value |
+| --- | --- |
+| `RELEASE_KEYSTORE_BASE64` | Single-line Base64 string of `max-upload-keystore.jks` |
+| `RELEASE_STORE_PASSWORD` | Keystore password |
+| `RELEASE_KEY_ALIAS` | Key alias (e.g., `max-upload`) |
+| `RELEASE_KEY_PASSWORD` | Key password |
+
+Then run **Actions → MAX Android Build → Run workflow** (optionally check **`require_signed_release`** so CI fails immediately if any signing secret is missing).
+
+What the workflow enforces automatically:
+1. Confirms `app/google-services.json` targets `max-ai-ff190` and `com.aistudio.maxassistant.kxmpzq`.
+2. Runs the full unit/Robolectric test suite (`:app:testDebugUnitTest`).
+3. Builds `:app:assembleRelease` and `:app:bundleRelease` signed with your temporary upload keystore in `$RUNNER_TEMP`.
+4. Scans every `.dex` file inside `app-release.aab` to confirm `PlayIntegrityAppCheckProviderFactory` is present and no debug App Check symbols exist.
+5. Verifies `app-release.aab` with `jarsigner -verify -strict` (explicitly rejecting unsigned bundles) and `app-release.apk` with `apksigner verify --print-certs`.
+6. Deletes the temporary keystore (`if: always()`) and uploads **`MAX-release-aab-signed`** (`app-release.aab`) and **`MAX-release-apk-signed`** (`app-release.apk`).
+
+*(To build and sign locally instead of CI, export `RELEASE_KEYSTORE_PATH`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` and run `./gradlew :app:bundleRelease` — Gradle will output the signed AAB at `app/build/outputs/bundle/release/app-release.aab`.)*
+
+---
+
+## 4. Google Play Console Internal Testing Setup
+
+1. Open **Google Play Console** and select/create the app for package **`com.aistudio.maxassistant.kxmpzq`**.
+2. Complete **App Integrity / Play App Signing** enrollment (standard for `.aab` uploads; Google holds the production **App signing key** and your `.jks` acts as the **Upload key**).
+3. Go to **Testing → Internal testing → Create new release**.
+4. Upload **`app-release.aab`** from the **`MAX-release-aab-signed`** GitHub Actions artifact.
+5. Under **Testers**, create or select an email list of testers (including your test Gmail account) and save.
+6. Copy the **How testers join your test** opt-in link after rolling out to Internal Testing.
+
+---
+
+## 5. Verify Play Integrity API Linkage & Signing SHA-256 (`max-ai-ff190`)
+
+Play App Signing re-signs AABs before delivery to Play Store users, so **Firebase MUST have the Play App Signing SHA-256 fingerprint**, not just your local upload key!
+
+1. **Copy Certificates from Google Play Console**:
+   - Open **Play Console → Test and release (or Setup) → App integrity → App signing**.
+   - Copy the **SHA-256 certificate fingerprint** under **App signing key certificate** (and optionally also the **Upload key certificate** SHA-256).
+2. **Enable Play Integrity API in Google Cloud**:
+   - Open Google Cloud Console for project **`max-ai-ff190`**.
+   - Ensure **Google Play Integrity API** (`playintegrity.googleapis.com`) is **Enabled**.
+3. **Link Play Console to Google Cloud Project**:
+   - In **Play Console → Setup → App integrity → Play Integrity API**, link project **`max-ai-ff190`** (Google Cloud project number `828011938720`).
+4. **Register SHA-256 & Play Integrity in Firebase Console (`max-ai-ff190`)**:
+   - **Firebase Console → Project Settings → Your apps → `com.aistudio.maxassistant.kxmpzq`**: add the **Play App Signing SHA-256** (and Upload Key SHA-256).
+   - **Firebase Console → Build → App Check → Apps → `com.aistudio.maxassistant.kxmpzq`**:
+     - Register **Play Integrity** as the provider, pasting the **Play App Signing SHA-256** (verify TTL matches your needs; default 1 hour is standard).
+     - Keep App Check **Enforced** for **Firebase AI Logic / Gemini Developer API** — do **not** unenforce App Check or register production debug tokens for users.
+
+---
+
+## 6. End-to-End Verification Checklist (Internal Testing Device)
+
+On a physical Android device logged into an opted-in tester Google account (Play Integrity certified device):
+
+1. Open the Play Console Internal Testing opt-in URL and accept the invite.
+2. Download and install **MAX** directly from the **Google Play Store** listing (not via manual APK sideloading).
+3. Launch MAX and complete runtime permissions (Microphone, Contacts, Notifications as needed).
+4. **Confirm no Debug Token prompt appears**: No dialog, toast, snackbar, or error message should mention a Firebase App Check Debug Token.
+5. **Test Firebase AI Logic (Gemini)**: Ask MAX a live question (e.g., *"Hello MAX, what can you do?"*) or test AI Image Studio and confirm a real response is returned without HTTP `401`/`403` App Check errors.
+6. *(Optional Logcat verification if USB debugging is temporarily enabled on a non-rooted test device)*:
+   - Confirm `AppCheckInit: PlayIntegrityAppCheckProviderFactory installed for release build (com.aistudio.maxassistant.kxmpzq).`
+   - Confirm zero occurrences of `DebugAppCheckProviderFactory`.
