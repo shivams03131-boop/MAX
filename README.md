@@ -16,6 +16,6 @@ MAX is a bilingual (Hindi, Hinglish, and English) Android voice assistant built 
 - Optionally enable **MAX Notification Reader** in Android **Notification Access Settings** to ask MAX to read notifications.
 
 ## GitHub Actions APK / Signed AAB Build & Play Distribution
-- The workflow at `.github/workflows/build.yml` runs `:app:testDebugUnitTest`, builds `:app:assembleDebug` (`MAX-debug-apk`), and packages `:app:assembleRelease` / `:app:bundleRelease` with automated Release DEX App Check isolation checks (`PlayIntegrityAppCheckProviderFactory` only; no debug provider).
-- Configure repository secrets **`RELEASE_KEYSTORE_BASE64`**, **`RELEASE_STORE_PASSWORD`**, **`RELEASE_KEY_ALIAS`**, and **`RELEASE_KEY_PASSWORD`** to produce and strictly verify **`MAX-release-aab-signed`** (`app-release.aab`) and **`MAX-release-apk-signed`** (`app-release.apk`).
+- The workflow at `.github/workflows/build.yml` runs two jobs: `build` (`:app:testDebugUnitTest` + `:app:assembleDebug` -> `MAX-debug-apk`) and `release` (`:app:assembleRelease` + `:app:bundleRelease` with Play Integrity DEX verification and strict `apksigner`/`jarsigner` verification -> separate `MAX-release-apk-signed` and `MAX-release-aab-signed` artifacts).
+- All four repository secrets (**`RELEASE_KEYSTORE_BASE64`**, **`RELEASE_STORE_PASSWORD`**, **`RELEASE_KEY_ALIAS`**, **`RELEASE_KEY_PASSWORD`**) are required for the `release` job; if any secret is missing, CI fails explicitly naming the missing secret(s).
 - Follow [`docs/PLAY_INTERNAL_TESTING.md`](docs/PLAY_INTERNAL_TESTING.md) for Google Play Console Internal Testing rollout, Play App Signing SHA-256 linkage in Firebase project `max-ai-ff190`, and Play Integrity App Check verification.

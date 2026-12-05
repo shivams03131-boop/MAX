@@ -61,15 +61,17 @@ In your GitHub repository go to **Settings → Secrets and variables → Actions
 | `RELEASE_KEY_ALIAS` | Key alias (e.g., `max-upload`) |
 | `RELEASE_KEY_PASSWORD` | Key password |
 
-Then run **Actions → MAX Android Build → Run workflow** (optionally check **`require_signed_release`** so CI fails immediately if any signing secret is missing).
+Then push to `main`/`master` or run **Actions → MAX Android Build → Run workflow**.
 
-What the workflow enforces automatically:
-1. Confirms `app/google-services.json` targets `max-ai-ff190` and `com.aistudio.maxassistant.kxmpzq`.
-2. Runs the full unit/Robolectric test suite (`:app:testDebugUnitTest`).
-3. Builds `:app:assembleRelease` and `:app:bundleRelease` signed with your temporary upload keystore in `$RUNNER_TEMP`.
-4. Scans every `.dex` file inside `app-release.aab` to confirm `PlayIntegrityAppCheckProviderFactory` is present and no debug App Check symbols exist.
-5. Verifies `app-release.aab` with `jarsigner -verify -strict` (explicitly rejecting unsigned bundles) and `app-release.apk` with `apksigner verify --print-certs`.
-6. Deletes the temporary keystore (`if: always()`) and uploads **`MAX-release-aab-signed`** (`app-release.aab`) and **`MAX-release-apk-signed`** (`app-release.apk`).
+What the two-job workflow enforces automatically:
+1. **`build` job**: Verifies `app/google-services.json` (`max-ai-ff190`, `com.aistudio.maxassistant.kxmpzq`), runs `:app:testDebugUnitTest`, builds `:app:assembleDebug`, and uploads **`MAX-debug-apk`**.
+2. **`release` job (`needs: build`)**:
+   - Explicitly checks all four secrets (`RELEASE_KEYSTORE_BASE64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`) and **fails with an exact error naming any missing secret** rather than silently producing unsigned release builds.
+   - Decodes the upload keystore into `$RUNNER_TEMP/release-upload.jks` and validates it with `keytool` without exposing passwords/secrets in logs.
+   - Builds `:app:assembleRelease` and `:app:bundleRelease`.
+   - Scans every `.dex` file inside both `app-release.apk` and `app-release.aab` to confirm `PlayIntegrityAppCheckProviderFactory` is present and no debug App Check symbols exist.
+   - Verifies `app-release.aab` with `jarsigner -verify` (explicitly rejecting unsigned bundles) + `keytool -printcert -jarfile`, and `app-release.apk` with `apksigner verify --print-certs`.
+   - Deletes the temporary keystore (`if: always()`) and uploads **`MAX-release-apk-signed`** (`app-release.apk`) and **`MAX-release-aab-signed`** (`app-release.aab`) as separate artifacts.
 
 *(To build and sign locally instead of CI, export `RELEASE_KEYSTORE_PATH`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` and run `./gradlew :app:bundleRelease` — Gradle will output the signed AAB at `app/build/outputs/bundle/release/app-release.aab`.)*
 
