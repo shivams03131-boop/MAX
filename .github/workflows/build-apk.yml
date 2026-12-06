@@ -133,18 +133,38 @@ jobs:
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           set +x
           set -euo pipefail
+
+          CLEAN_ALIAS="$(printf '%s' "${RELEASE_KEY_ALIAS:-}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          CANDIDATE_STORE_PASS="${RELEASE_STORE_PASSWORD:-}"
+          STORE_PASS_SOURCE="RELEASE_STORE_PASSWORD"
+          if [ -z "$CANDIDATE_STORE_PASS" ]; then
+            if [ -n "${RELEASE_KEYSTORE_PASSWORD:-}" ]; then
+              CANDIDATE_STORE_PASS="$RELEASE_KEYSTORE_PASSWORD"
+              STORE_PASS_SOURCE="RELEASE_KEYSTORE_PASSWORD"
+            elif [ -n "${KEYSTORE_PASSWORD:-}" ]; then
+              CANDIDATE_STORE_PASS="$KEYSTORE_PASSWORD"
+              STORE_PASS_SOURCE="KEYSTORE_PASSWORD"
+            elif [ -n "${STORE_PASSWORD:-}" ]; then
+              CANDIDATE_STORE_PASS="$STORE_PASSWORD"
+              STORE_PASS_SOURCE="STORE_PASSWORD"
+            fi
+          fi
+
           MISSING=()
           [ -n "${RELEASE_KEYSTORE_BASE64//[[:space:]]/}" ] || MISSING+=("RELEASE_KEYSTORE_BASE64")
-          [ -n "${RELEASE_STORE_PASSWORD:-}" ] || MISSING+=("RELEASE_STORE_PASSWORD")
-          [ -n "${RELEASE_KEY_ALIAS//[[:space:]]/}" ] || MISSING+=("RELEASE_KEY_ALIAS")
+          [ -n "$CLEAN_ALIAS" ] || MISSING+=("RELEASE_KEY_ALIAS")
           [ -n "${RELEASE_KEY_PASSWORD:-}" ] || MISSING+=("RELEASE_KEY_PASSWORD")
 
           if [ "${#MISSING[@]}" -gt 0 ]; then
+            [ -n "$CANDIDATE_STORE_PASS" ] || MISSING+=("RELEASE_STORE_PASSWORD")
             echo "::error::Release signing failed: missing required GitHub Actions secret(s): ${MISSING[*]}. Configure all four secrets under Repository Settings -> Secrets and variables -> Actions -> Repository secrets (not Environment secrets or Variables)."
             exit 1
           fi
@@ -188,23 +208,52 @@ jobs:
             exit 1
           fi
 
-          if ! keytool -list -noprompt \
-            -keystore "$KEYSTORE_FILE" \
-            -storetype "$STORE_TYPE" \
-            -storepass:env RELEASE_STORE_PASSWORD \
-            -alias "$RELEASE_KEY_ALIAS" >/dev/null 2>&1; then
-            echo "::error::Release keystore verification failed: keystore could not be unlocked or configured alias was not found. Verify RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, and RELEASE_KEY_ALIAS."
-            exit 1
+          USE_KEY_AS_STORE_PASS="0"
+          if [ -z "$CANDIDATE_STORE_PASS" ]; then
+            if [ "$STORE_TYPE" = "pkcs12" ] && [ -n "${RELEASE_KEY_PASSWORD:-}" ]; then
+              export VERIFY_STORE_PASS="$RELEASE_KEY_PASSWORD"
+              if keytool -list -noprompt \
+                -keystore "$KEYSTORE_FILE" \
+                -storetype "$STORE_TYPE" \
+                -storepass:env VERIFY_STORE_PASS \
+                -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+                USE_KEY_AS_STORE_PASS="1"
+                echo "::warning::RELEASE_STORE_PASSWORD secret is not set; unlocked PKCS12 keystore using RELEASE_KEY_PASSWORD. Add RELEASE_STORE_PASSWORD under Repository Settings -> Secrets and variables -> Actions -> Repository secrets for explicit configuration."
+              else
+                unset VERIFY_STORE_PASS
+                echo "::error::Release signing failed: missing required GitHub Actions secret(s): RELEASE_STORE_PASSWORD. Configure all four secrets under Repository Settings -> Secrets and variables -> Actions -> Repository secrets (not Environment secrets or Variables)."
+                exit 1
+              fi
+            else
+              echo "::error::Release signing failed: missing required GitHub Actions secret(s): RELEASE_STORE_PASSWORD. Configure all four secrets under Repository Settings -> Secrets and variables -> Actions -> Repository secrets (not Environment secrets or Variables)."
+              exit 1
+            fi
+          else
+            if [ "$STORE_PASS_SOURCE" != "RELEASE_STORE_PASSWORD" ]; then
+              echo "::warning::RELEASE_STORE_PASSWORD secret is not set; using $STORE_PASS_SOURCE instead."
+            fi
+            export VERIFY_STORE_PASS="$CANDIDATE_STORE_PASS"
+            if ! keytool -list -noprompt \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype "$STORE_TYPE" \
+              -storepass:env VERIFY_STORE_PASS \
+              -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+              unset VERIFY_STORE_PASS
+              echo "::error::Release keystore verification failed: keystore could not be unlocked or configured alias was not found. Verify RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, and RELEASE_KEY_ALIAS."
+              exit 1
+            fi
           fi
 
           keytool -list -v -noprompt \
             -keystore "$KEYSTORE_FILE" \
             -storetype "$STORE_TYPE" \
-            -storepass:env RELEASE_STORE_PASSWORD \
-            -alias "$RELEASE_KEY_ALIAS" | grep -E "SHA1:|SHA256:" || true
+            -storepass:env VERIFY_STORE_PASS \
+            -alias "$CLEAN_ALIAS" | grep -E "SHA1:|SHA256:" || true
+          unset VERIFY_STORE_PASS
 
           echo "RELEASE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
           echo "RELEASE_STORE_TYPE=$STORE_TYPE" >> "$GITHUB_ENV"
+          echo "RELEASE_USE_KEY_AS_STORE_PASS=$USE_KEY_AS_STORE_PASS" >> "$GITHUB_ENV"
           echo "Release keystore decoded (storeType=$STORE_TYPE), readable, and alias verified in runner temporary storage."
 
       - name: Set up JDK 21
@@ -268,10 +317,25 @@ jobs:
       - name: Build Signed Release APK & App Bundle (AAB)
         env:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          set +x
           set -euo pipefail
+          if [ -z "${RELEASE_STORE_PASSWORD:-}" ]; then
+            if [ -n "${RELEASE_KEYSTORE_PASSWORD:-}" ]; then
+              export RELEASE_STORE_PASSWORD="$RELEASE_KEYSTORE_PASSWORD"
+            elif [ -n "${KEYSTORE_PASSWORD:-}" ]; then
+              export RELEASE_STORE_PASSWORD="$KEYSTORE_PASSWORD"
+            elif [ -n "${STORE_PASSWORD:-}" ]; then
+              export RELEASE_STORE_PASSWORD="$STORE_PASSWORD"
+            elif [ "${RELEASE_USE_KEY_AS_STORE_PASS:-0}" = "1" ] && [ -n "${RELEASE_KEY_PASSWORD:-}" ]; then
+              export RELEASE_STORE_PASSWORD="$RELEASE_KEY_PASSWORD"
+            fi
+          fi
           ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
           test -s app/build/outputs/apk/release/app-release.apk
           test -s app/build/outputs/bundle/release/app-release.aab
