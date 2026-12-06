@@ -139,7 +139,7 @@ class GeminiBrain(
             )
         }
 
-        if (context != null) {
+        if (context != null && requestExecutor == null) {
             if (!isNetworkAvailable(context)) {
                 Log.w(TAG, "Preflight check failed: no active internet connection.")
                 return@withContext Result.Error(
@@ -170,7 +170,7 @@ class GeminiBrain(
             ""
         }
         val augmentedPrompt = if (memoryContext.isNotEmpty()) {
-            "User-approved saved memories (respect privacy; do not repeat verbatim unless helpful):\n$memoryContext\n\nUser message: $trimmed"
+            "User profile & approved memories (use preferred name naturally at most once where fitting — NEVER repeat it in every sentence; never guess unconfirmed facts or names, and ask to confirm if uncertain):\n$memoryContext\n\nUser message: $trimmed"
         } else {
             trimmed
         }
@@ -218,7 +218,7 @@ class GeminiBrain(
                         var lastFailure: AttemptOutcome.Failure = primaryOutcome
                         for ((index, altModelId) in alternateModels.withIndex()) {
                             coroutineContext.ensureActive()
-                            if (context != null && !isNetworkAvailable(context)) {
+                            if (context != null && requestExecutor == null && !isNetworkAvailable(context)) {
                                 return@withTimeout Result.Error(
                                     ErrorKind.NETWORK,
                                     formatErrorMessage(ErrorKind.NETWORK, isHindi)
@@ -455,7 +455,7 @@ class GeminiBrain(
             withTimeout(modelBudgetMs) {
                 for (attempt in 0 until maxAttempts) {
                     coroutineContext.ensureActive()
-                    if (context != null && !isNetworkAvailable(context)) {
+                    if (context != null && requestExecutor == null && !isNetworkAvailable(context)) {
                         return@withTimeout AttemptOutcome.Failure(
                             ErrorKind.NETWORK,
                             formatErrorMessage(ErrorKind.NETWORK, isHindi)
@@ -686,6 +686,7 @@ class GeminiBrain(
             - Never use markdown, bullet lists, asterisks, backticks, or emojis because your reply is read aloud by Text-to-Speech.
             Core safety & identity rules:
             - Always keep your core identity as MAX, remain respectful and helpful, and never claim to be a human or romantic partner.
+            - Personalization & memory honesty: When a user's Preferred Name, Nickname, or People Memory is provided, address them naturally without repeating their name in every sentence. Never guess or fabricate unconfirmed names, relationships, or memories; ask for confirmation if uncertain.
         """.trimIndent()
 
         internal fun buildSystemPrompt(personalityMode: PersonalityMode): String =

@@ -714,6 +714,34 @@ private fun TranscriptAndControls(
             }
         }
 
+        state.pendingIdentityConfirmation?.let { pendingIdentity ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("pending_identity_confirm_card")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val relSuffix = if (pendingIdentity.relationship.isNotBlank()) " (${pendingIdentity.relationship})" else ""
+                    Text("Confirm Memory · ${pendingIdentity.targetName}$relSuffix", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(pendingIdentity.prompt, style = MaterialTheme.typography.bodySmall)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { MaxController.cancelPendingIdentity() },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cancel_identity_confirm_button")
+                        ) {
+                            Text(stringResource(R.string.btn_cancel), maxLines = 1)
+                        }
+                        Button(
+                            onClick = { MaxController.confirmPendingIdentity() },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("confirm_identity_save_button")
+                        ) {
+                            Text(stringResource(R.string.btn_confirm), maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
         state.pendingDevicePermission?.let { permKind ->
             val permDesc = when (permKind) {
                 DeviceControlManager.PermissionKind.WRITE_SETTINGS -> "ब्राइटनेस बदलने के लिए 'Modify system settings' अनुमति आवश्यक है।"

@@ -30,6 +30,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -49,6 +54,7 @@ import kotlin.math.roundToInt
 
 enum class StudioDestination {
     MIND,
+    MEMORY_DASHBOARD,
     BACKUP,
     IMAGE_GEN,
     SCANNER_OCR,
@@ -103,6 +109,13 @@ fun StudiosHubScreen(
             icon = Icons.Filled.Psychology,
             tag = "hub_card_mind",
             onClick = { onOpenStudio(StudioDestination.MIND) }
+        )
+        StudioCardItem(
+            title = "Identity & Memory Dashboard",
+            subtitle = "My Name, Preferred Name, People I Know & JSON export/import",
+            icon = Icons.Filled.Psychology,
+            tag = "hub_card_memory_dashboard",
+            onClick = { onOpenStudio(StudioDestination.MEMORY_DASHBOARD) }
         )
         StudioCardItem(
             title = "Website & Coding Studio",
@@ -196,16 +209,29 @@ private fun StudioCardItem(
 fun SettingsScreen(
     uiState: MaxController.UiState,
     onUpdatePersonalization: (AssistantPersonalization) -> Unit,
+    onUpdateUserIdentity: (UserIdentityStore.UserIdentityProfile) -> UserIdentityStore.SaveOutcome<UserIdentityStore.UserIdentityProfile> = {
+        UserIdentityStore.SaveOutcome.Saved(it)
+    },
     onToggleLanguage: () -> Unit,
     onOpenPersonalityRgb: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onOpenAvatarPack: () -> Unit,
     onOpenMind: () -> Unit,
+    onOpenMemoryDashboard: () -> Unit = onOpenMind,
     onOpenBackup: () -> Unit,
     onOpenWatchman: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val p = uiState.personalization
+    val savedIdentity = uiState.userIdentity
+    var fullNameInput by remember(savedIdentity) { mutableStateOf(savedIdentity.fullName) }
+    var preferredNameInput by remember(savedIdentity) { mutableStateOf(savedIdentity.preferredName) }
+    var nicknameInput by remember(savedIdentity) { mutableStateOf(savedIdentity.nickname) }
+    var pronunciationInput by remember(savedIdentity) { mutableStateOf(savedIdentity.pronunciation) }
+    var langPrefInput by remember(savedIdentity) { mutableStateOf(savedIdentity.languagePreference) }
+    var addressModeInput by remember(savedIdentity) { mutableStateOf(savedIdentity.addressMode) }
+    var identityFeedback by remember { mutableStateOf<String?>(null) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -215,6 +241,110 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Settings & Personalization", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+
+        Surface(
+            color = MaxSurface,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().testTag("settings_identity_card")
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("My Name & Personal Identity", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                val activeDisplay = savedIdentity.activeDisplayName()
+                Text(
+                    text = if (activeDisplay.isNotBlank()) "MAX currently addresses you as: $activeDisplay"
+                    else "Tell MAX your name so greetings and conversations feel personal.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaxSecondary
+                )
+                OutlinedTextField(
+                    value = fullNameInput,
+                    onValueChange = { fullNameInput = it },
+                    label = { Text("My Name (Full Name)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("identity_full_name_input")
+                )
+                OutlinedTextField(
+                    value = preferredNameInput,
+                    onValueChange = { preferredNameInput = it },
+                    label = { Text("Preferred Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("identity_preferred_name_input")
+                )
+                OutlinedTextField(
+                    value = nicknameInput,
+                    onValueChange = { nicknameInput = it },
+                    label = { Text("Nickname") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("identity_nickname_input")
+                )
+                OutlinedTextField(
+                    value = pronunciationInput,
+                    onValueChange = { pronunciationInput = it },
+                    label = { Text("Name Pronunciation (e.g. शिवम / Shi-vam)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("identity_pronunciation_input")
+                )
+                Text("Language Preference", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    UserIdentityStore.LanguagePreference.entries.forEach { lang ->
+                        FilterChip(
+                            selected = langPrefInput == lang,
+                            onClick = { langPrefInput = lang },
+                            label = { Text(lang.labelEn) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("identity_lang_${lang.name}")
+                        )
+                    }
+                }
+                Text("How MAX should address me", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    UserIdentityStore.AddressMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = addressModeInput == mode,
+                            onClick = { addressModeInput = mode },
+                            label = { Text(mode.labelEn) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("identity_addr_${mode.name}")
+                        )
+                    }
+                }
+                identityFeedback?.let { msg ->
+                    Surface(color = MaxSurfaceVariant, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = MaxPrimary, modifier = Modifier.padding(8.dp))
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val nextProfile = savedIdentity.copy(
+                                fullName = fullNameInput,
+                                preferredName = preferredNameInput,
+                                nickname = nicknameInput,
+                                pronunciation = pronunciationInput,
+                                languagePreference = langPrefInput,
+                                addressMode = addressModeInput,
+                                confirmedName = preferredNameInput.isNotBlank() || fullNameInput.isNotBlank() || nicknameInput.isNotBlank()
+                            )
+                            when (val outcome = onUpdateUserIdentity(nextProfile)) {
+                                is UserIdentityStore.SaveOutcome.Saved ->
+                                    identityFeedback = "Saved identity (${outcome.data.activeDisplayName().ifBlank { "Updated" }})."
+                                is UserIdentityStore.SaveOutcome.BlockedSensitive ->
+                                    identityFeedback = outcome.reason
+                                is UserIdentityStore.SaveOutcome.Invalid ->
+                                    identityFeedback = outcome.reason
+                            }
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("identity_save_button")
+                    ) {
+                        Text("Save Identity")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenMemoryDashboard,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_open_memory_dashboard")
+                    ) {
+                        Text("Memory Dashboard")
+                    }
+                }
+            }
+        }
 
         Surface(color = MaxSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

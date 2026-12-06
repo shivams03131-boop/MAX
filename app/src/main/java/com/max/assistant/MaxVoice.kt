@@ -374,9 +374,10 @@ class MaxVoice(
                     val lower = " ${text.lowercase()} "
                     val hinglishMarkers = listOf(
                         " hai ", " hain ", " hoon ", " hu ", " karo ", " kholo ",
-                        " batao ", " mujhe ", " mera ", " meri ", " aap ", " tum ",
+                        " batao ", " mujhe ", " mera ", " meri ", " mere ", " aap ", " tum ",
                         " kya ", " kaise ", " theek ", " namaste ", " kripya ",
-                        " chalu ", " lagao ", " suno ", " rahi ", " raha "
+                        " chalu ", " lagao ", " suno ", " rahi ", " raha ",
+                        " naam ", " yaad ", " bulao ", " dost ", " behan "
                     )
                     hinglishMarkers.any { lower.contains(it) }
                 }

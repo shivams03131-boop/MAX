@@ -160,6 +160,13 @@ object BackupRestoreManager {
             }
 
             payload.optJSONObject("mind")?.let { MaxMindStore.importJson(ctx, it) }
+            val identityPayload = JSONObject().apply {
+                payload.optJSONObject("identityProfile")?.let { put("identityProfile", it) }
+                payload.optJSONArray("people")?.let { put("people", it) }
+            }
+            if (identityPayload.length() > 0) {
+                UserIdentityStore.importAllMemoryJson(ctx, identityPayload)
+            }
 
             payload.optJSONObject("preferences")?.let { prefObj ->
                 val store = MaxPreferenceStore(ctx)
@@ -214,8 +221,13 @@ object BackupRestoreManager {
 
     fun calculateStorageBreakdown(ctx: Context): StorageBreakdown {
         val dir = ctx.filesDir
-        val mindBytes = listOf("max_memories.json", "max_chat_history.json", "max_last_summary.txt")
-            .sumOf { File(dir, it).takeIf(File::isFile)?.length() ?: 0L }
+        val mindBytes = listOf(
+            "max_memories.json",
+            "max_chat_history.json",
+            "max_last_summary.txt",
+            "max_identity_profile.json",
+            "max_people_memory.json"
+        ).sumOf { File(dir, it).takeIf(File::isFile)?.length() ?: 0L }
         val backupsBytes = folderSize(backupDir(ctx))
         val imagesBytes = folderSize(File(dir, "generated_images"))
         val scansBytes = folderSize(File(dir, "scans"))
@@ -275,6 +287,8 @@ object BackupRestoreManager {
 
         return JSONObject()
             .put("mind", MaxMindStore.exportJson(ctx))
+            .put("identityProfile", UserIdentityStore.profileToJson(UserIdentityStore.loadProfile(ctx)))
+            .put("people", UserIdentityStore.peopleToJsonArray(UserIdentityStore.loadPeople(ctx)))
             .put("preferences", prefObj)
             .put("automationRules", AutomationEngine.exportRulesJson(ctx))
             .put("studioData", StudioDataStore.exportJson(ctx))

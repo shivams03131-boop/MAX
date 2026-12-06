@@ -86,7 +86,9 @@ object MaxController {
         val rgbSettings: RgbEdgeSettings = RgbEdgeSettings(),
         val personalization: AssistantPersonalization = AssistantPersonalization(),
         val showPersonalityRgbSheet: Boolean = false,
-        val pendingContactsPermission: Boolean = false
+        val pendingContactsPermission: Boolean = false,
+        val userIdentity: UserIdentityStore.UserIdentityProfile = UserIdentityStore.UserIdentityProfile(),
+        val pendingIdentityConfirmation: IdentityVoiceCommandParser.PendingIdentityConfirmation? = null
     )
 
     private val _uiState = MutableStateFlow(UiState())
@@ -150,7 +152,8 @@ object MaxController {
                     it.copy(
                         personalityMode = refreshedStore.loadPersonalityMode(),
                         rgbSettings = refreshedStore.loadRgbSettings(),
-                        personalization = refreshedStore.loadPersonalization()
+                        personalization = refreshedStore.loadPersonalization(),
+                        userIdentity = UserIdentityStore.loadProfile(newApp)
                     )
                 }
             }
@@ -165,6 +168,7 @@ object MaxController {
         val savedPersonality = store.loadPersonalityMode()
         val savedRgb = store.loadRgbSettings()
         val savedPersonalization = store.loadPersonalization()
+        val savedIdentity = UserIdentityStore.loadProfile(app)
         brain = GeminiBrain(context = app)
         AppLaunchManager.ensureInitialized(app)
         AutomationEngine.registerBatteryPowerReceiver(app) { autoMsg ->
@@ -227,7 +231,8 @@ object MaxController {
                 voiceSettings = voice.getSettings(),
                 personalityMode = savedPersonality,
                 rgbSettings = savedRgb,
-                personalization = savedPersonalization
+                personalization = savedPersonalization,
+                userIdentity = savedIdentity
             )
         }
         refreshDeviceStates(app)
@@ -474,8 +479,47 @@ object MaxController {
     fun greet() {
         wave()
         postSpeechEmotion = HaruState.HAPPY
-        val isHindi = !ready || speech.isHindiSelected()
-        say(_uiState.value.personalityMode.greetingLine(isHindi = isHindi))
+        val identity = _uiState.value.userIdentity
+        val isHindi = when (identity.languagePreference) {
+            UserIdentityStore.LanguagePreference.ENGLISH -> false
+            UserIdentityStore.LanguagePreference.HINDI,
+            UserIdentityStore.LanguagePreference.HINGLISH -> true
+            UserIdentityStore.LanguagePreference.AUTO -> !ready || speech.isHindiSelected()
+        }
+        say(buildPersonalizedGreeting(_uiState.value.personalityMode, identity, isHindi))
+    }
+
+    internal fun buildPersonalizedGreeting(
+        personalityMode: PersonalityMode,
+        identity: UserIdentityStore.UserIdentityProfile,
+        isHindi: Boolean
+    ): String {
+        val name = identity.activeDisplayName()
+        if (name.isBlank()) {
+            return personalityMode.greetingLine(isHindi = isHindi)
+        }
+        return when (identity.languagePreference) {
+            UserIdentityStore.LanguagePreference.ENGLISH -> when (personalityMode) {
+                PersonalityMode.SWEET_AND_CARING -> "Hello $name! How can I help you today?"
+                PersonalityMode.CALM_AND_SUPPORTIVE -> "Hello $name. I'm right here whenever you're ready."
+                PersonalityMode.BEST_FRIEND -> "Hey $name! What's up? Tell me what we're doing today!"
+            }
+            UserIdentityStore.LanguagePreference.HINGLISH,
+            UserIdentityStore.LanguagePreference.HINDI,
+            UserIdentityStore.LanguagePreference.AUTO -> if (isHindi) {
+                when (personalityMode) {
+                    PersonalityMode.SWEET_AND_CARING -> "Hello $name! बताओ, आज मैं तुम्हारी क्या मदद करूँ?"
+                    PersonalityMode.CALM_AND_SUPPORTIVE -> "नमस्ते $name। बताओ, आज किस काम में साथ दूँ?"
+                    PersonalityMode.BEST_FRIEND -> "अरे $name! क्या हाल है? बताओ आज क्या काम है!"
+                }
+            } else {
+                when (personalityMode) {
+                    PersonalityMode.SWEET_AND_CARING -> "Hello $name! How can I help you today?"
+                    PersonalityMode.CALM_AND_SUPPORTIVE -> "Hello $name. I'm right here whenever you're ready."
+                    PersonalityMode.BEST_FRIEND -> "Hey $name! What's up? How can I help today?"
+                }
+            }
+        }
     }
 
     fun wave() {
@@ -874,6 +918,78 @@ object MaxController {
         _uiState.update { it.copy(pendingDevicePermission = null) }
     }
 
+    fun confirmPendingIdentity() {
+        val pending = _uiState.value.pendingIdentityConfirmation ?: return
+        _uiState.update { it.copy(pendingIdentityConfirmation = null) }
+        if (!ready) return
+        val reply = when (pending.kind) {
+            IdentityVoiceCommandParser.PendingIdentityKind.SET_PREFERRED_NAME,
+            IdentityVoiceCommandParser.PendingIdentityKind.CHANGE_PREFERRED_NAME -> {
+                when (val outcome = UserIdentityStore.setConfirmedPreferredName(app, pending.targetName)) {
+                    is UserIdentityStore.SaveOutcome.Saved -> {
+                        _uiState.update { it.copy(userIdentity = outcome.data) }
+                        if (pending.isHindi) {
+                            "ठीक है! अब से मैं तुम्हें ${outcome.data.activeDisplayName()} कहकर बुलाऊँगी।"
+                        } else {
+                            "Got it! From now on I will address you as ${outcome.data.activeDisplayName()}."
+                        }
+                    }
+                    is UserIdentityStore.SaveOutcome.BlockedSensitive -> outcome.reason
+                    is UserIdentityStore.SaveOutcome.Invalid -> outcome.reason
+                }
+            }
+            IdentityVoiceCommandParser.PendingIdentityKind.SET_NICKNAME -> {
+                when (val outcome = UserIdentityStore.setConfirmedNickname(app, pending.targetName)) {
+                    is UserIdentityStore.SaveOutcome.Saved -> {
+                        _uiState.update { it.copy(userIdentity = outcome.data) }
+                        if (pending.isHindi) {
+                            "सेव कर लिया! तुम्हारा निकनेम ${outcome.data.nickname} याद रखूँगी।"
+                        } else {
+                            "Saved! I will remember your nickname ${outcome.data.nickname}."
+                        }
+                    }
+                    is UserIdentityStore.SaveOutcome.BlockedSensitive -> outcome.reason
+                    is UserIdentityStore.SaveOutcome.Invalid -> outcome.reason
+                }
+            }
+            IdentityVoiceCommandParser.PendingIdentityKind.SAVE_PERSON_MEMORY -> {
+                when (
+                    val outcome = UserIdentityStore.addOrUpdatePerson(
+                        ctx = app,
+                        name = pending.targetName,
+                        relationship = pending.relationship,
+                        notes = pending.notes
+                    )
+                ) {
+                    is UserIdentityStore.SaveOutcome.Saved -> {
+                        val relPart = if (outcome.data.relationship.isNotBlank()) " (${outcome.data.relationship})" else ""
+                        if (pending.isHindi) {
+                            "याद रख लिया! ${outcome.data.name}$relPart को तुम्हारी People Memory में सेव कर दिया।"
+                        } else {
+                            "Remembered! Saved ${outcome.data.name}$relPart to your People Memory."
+                        }
+                    }
+                    is UserIdentityStore.SaveOutcome.BlockedSensitive -> outcome.reason
+                    is UserIdentityStore.SaveOutcome.Invalid -> outcome.reason
+                }
+            }
+        }
+        postSpeechEmotion = HaruState.HAPPY
+        say(reply)
+    }
+
+    fun cancelPendingIdentity() {
+        val pending = _uiState.value.pendingIdentityConfirmation ?: return
+        _uiState.update { it.copy(pendingIdentityConfirmation = null) }
+        postSpeechEmotion = HaruState.IDLE
+        if (ready) {
+            say(
+                if (pending.isHindi) "ठीक है, मैंने इसे सेव नहीं किया।"
+                else "Okay, I didn't save that change."
+            )
+        }
+    }
+
     fun openPermissionSettings(kind: DeviceControlManager.PermissionKind) {
         _uiState.update { it.copy(pendingDevicePermission = null) }
         if (!ready) return
@@ -1178,6 +1294,23 @@ object MaxController {
             }
         }
 
+        // Priority 2.6: Awaiting yes/no confirmation for personal name / nickname / people memory
+        if (_uiState.value.pendingIdentityConfirmation != null) {
+            val lower = command.lowercase()
+            when {
+                isAffirmative(lower) || lower.contains("save") || lower.contains("सेव") -> {
+                    _uiState.update { it.copy(heard = text) }
+                    confirmPendingIdentity()
+                    return
+                }
+                isNegative(lower) -> {
+                    _uiState.update { it.copy(heard = text) }
+                    cancelPendingIdentity()
+                    return
+                }
+            }
+        }
+
         // Priority 3: Awaiting disambiguation among duplicate/multiple matching contacts
         val pendingContacts = _uiState.value.pendingContacts
         if (pendingContacts.isNotEmpty()) {
@@ -1308,7 +1441,8 @@ object MaxController {
                 pendingCall = null,
                 pendingAppChoices = emptyList(),
                 pendingContacts = emptyList(),
-                pendingContactsPermission = false
+                pendingContactsPermission = false,
+                pendingIdentityConfirmation = null
             )
         }
 
@@ -1441,9 +1575,24 @@ object MaxController {
                 postSpeechEmotion = HaruState.SAD
                 say(outcome.prompt)
             }
+            is CommandRouter.CommandOutcome.NeedsIdentityConfirmation -> {
+                if (_uiState.value.conversationOn && _uiState.value.wakeWordOn) {
+                    awaitingCommand = true
+                    awaitingCommandSinceMs = System.currentTimeMillis()
+                }
+                _uiState.update { it.copy(pendingIdentityConfirmation = outcome.pending) }
+                postSpeechEmotion = HaruState.LISTENING
+                say(outcome.pending.prompt)
+            }
             is CommandRouter.CommandOutcome.Greeting -> {
                 wave()
-                askGemini(outcome.cleanText, initialState = HaruState.GREETING, normalizedKey = normalized)
+                if (!GeminiBrain.isNetworkAvailable(app)) {
+                    val isHindi = outcome.cleanText.any { it in '\u0900'..'\u097F' } || speech.isHindiSelected()
+                    postSpeechEmotion = HaruState.HAPPY
+                    say(buildPersonalizedGreeting(_uiState.value.personalityMode, _uiState.value.userIdentity, isHindi))
+                } else {
+                    askGemini(outcome.cleanText, initialState = HaruState.GREETING, normalizedKey = normalized)
+                }
             }
             CommandRouter.CommandOutcome.NotACommand -> {
                 askGemini(canonicalCommand.ifBlank { command }, initialState = HaruState.THINKING, normalizedKey = normalized)
@@ -1656,7 +1805,8 @@ object MaxController {
             speech.stop()
         }
         _uiState.update { it.copy(reply = text) }
-        voice.speak(text)
+        val spokenForTts = UserIdentityStore.applyTtsPronunciation(text, _uiState.value.userIdentity)
+        voice.speak(spokenForTts)
     }
 
     private const val DUPLICATE_WINDOW_MS = 5000L
@@ -1714,6 +1864,30 @@ object MaxController {
         _uiState.update { it.copy(personalization = persisted) }
     }
 
+    fun updateUserIdentity(profile: UserIdentityStore.UserIdentityProfile): UserIdentityStore.SaveOutcome<UserIdentityStore.UserIdentityProfile> {
+        val ctx = if (ready) app else return UserIdentityStore.SaveOutcome.Invalid("Controller not initialized")
+        val outcome = UserIdentityStore.saveProfile(ctx, profile)
+        if (outcome is UserIdentityStore.SaveOutcome.Saved) {
+            _uiState.update { it.copy(userIdentity = outcome.data) }
+        }
+        return outcome
+    }
+
+    fun refreshUserIdentityState(ctx: Context = if (ready) app else throw IllegalStateException()) {
+        _uiState.update { it.copy(userIdentity = UserIdentityStore.loadProfile(ctx)) }
+    }
+
+    fun clearAllUserMemory(ctx: Context = if (ready) app else throw IllegalStateException()) {
+        UserIdentityStore.clearAllMemory(ctx)
+        if (ready) brain.clearHistory()
+        _uiState.update {
+            it.copy(
+                userIdentity = UserIdentityStore.UserIdentityProfile(),
+                pendingIdentityConfirmation = null
+            )
+        }
+    }
+
     fun reloadPersistedPreferences(ctx: Context) {
         val store = MaxPreferenceStore(ctx)
         prefStore = store
@@ -1721,7 +1895,8 @@ object MaxController {
             it.copy(
                 personalityMode = store.loadPersonalityMode(),
                 rgbSettings = store.loadRgbSettings(),
-                personalization = store.loadPersonalization()
+                personalization = store.loadPersonalization(),
+                userIdentity = UserIdentityStore.loadProfile(ctx)
             )
         }
     }

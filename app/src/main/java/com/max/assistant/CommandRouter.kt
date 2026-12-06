@@ -69,6 +69,9 @@ object CommandRouter {
         ) : CommandOutcome
         data class StopBackgroundListening(val reply: String) : CommandOutcome
         data class NeedsNotificationAccess(val prompt: String) : CommandOutcome
+        data class NeedsIdentityConfirmation(
+            val pending: IdentityVoiceCommandParser.PendingIdentityConfirmation
+        ) : CommandOutcome
         data class Greeting(val cleanText: String) : CommandOutcome
         data object NotACommand : CommandOutcome
     }
@@ -168,6 +171,15 @@ object CommandRouter {
             val formatted = nowDate.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH))
             val reply = msg("आज $formatted है।", "Today is $formatted.")
             return CommandOutcome.Handled(reply, HaruState.HAPPY)
+        }
+
+        // --- Personal Identity, Name & People Memory (offline-capable, confirmation-gated) ---
+        when (val idOutcome = IdentityVoiceCommandParser.tryHandle(ctx, command, t, hi)) {
+            is IdentityVoiceCommandParser.ParseOutcome.InstantReply ->
+                return CommandOutcome.Handled(idOutcome.reply, idOutcome.emotion)
+            is IdentityVoiceCommandParser.ParseOutcome.NeedsConfirmation ->
+                return CommandOutcome.NeedsIdentityConfirmation(idOutcome.pending)
+            IdentityVoiceCommandParser.ParseOutcome.NotIdentityCommand -> Unit
         }
 
         // --- Installed Apps List & Search (zero Gemini dependency) ---
@@ -859,7 +871,10 @@ object CommandRouter {
         return listOf(
             " kholo ", " khol ", " karo ", " kardo ", " kar ", " batao ", " mujhe ",
             " lagao ", " chalu ", " band ", " sunao ", " padho ", " badhao ",
-            " kam ", " roko ", " chalao ", " ko ", " par ", " likho "
+            " kam ", " roko ", " chalao ", " ko ", " par ", " likho ",
+            " mera ", " meri ", " mere ", " naam ", " kya ", " hai ", " tumhe ",
+            " bulao ", " bulaate ", " bulati ", " yaad ", " rakhna ", " rakho ",
+            " dost ", " behan ", " bhai ", " bataya ", " badalkar "
         ).any { padded.contains(it) }
     }
 }

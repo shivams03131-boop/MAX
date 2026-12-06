@@ -176,20 +176,28 @@ object MaxMindStore {
     }
 
     /**
-     * Extracts a compact user-approved memory context block for Gemini without overflowing prompts.
+     * Extracts a compact user-approved memory + identity + people context block for Gemini without overflowing prompts.
      */
     fun buildRelevantMemoryContext(ctx: Context, query: String, maxItems: Int = 6): String {
+        val sections = mutableListOf<String>()
+        val identityBlock = UserIdentityStore.buildGeminiIdentityAndPeopleContext(ctx, query)
+        if (identityBlock.isNotBlank()) {
+            sections.add(identityBlock)
+        }
         val all = loadMemories(ctx)
-        if (all.isEmpty()) return ""
-        val terms = query.lowercase().split(Regex("\\s+")).filter { it.length >= 3 }.toSet()
-        val ranked = all.sortedByDescending { entry ->
-            val lower = entry.content.lowercase()
-            val termHits = terms.count { lower.contains(it) } * 10
-            val recencyBonus = if (entry.category == MemoryCategory.PROFILE) 5 else 1
-            termHits + recencyBonus
-        }.take(maxItems)
-        if (ranked.isEmpty()) return ""
-        return ranked.joinToString("\n") { "- [${it.category.labelEn}] ${it.content}" }
+        if (all.isNotEmpty()) {
+            val terms = query.lowercase().split(Regex("\\s+")).filter { it.length >= 3 }.toSet()
+            val ranked = all.sortedByDescending { entry ->
+                val lower = entry.content.lowercase()
+                val termHits = terms.count { lower.contains(it) } * 10
+                val recencyBonus = if (entry.category == MemoryCategory.PROFILE) 5 else 1
+                termHits + recencyBonus
+            }.take(maxItems)
+            if (ranked.isNotEmpty()) {
+                sections.add(ranked.joinToString("\n") { "- [${it.category.labelEn}] ${it.content}" })
+            }
+        }
+        return sections.joinToString("\n")
     }
 
     fun loadChats(ctx: Context): List<ChatLogEntry> = synchronized(lock) {
@@ -253,6 +261,14 @@ object MaxMindStore {
     fun clearChats(ctx: Context) {
         synchronized(lock) {
             writeChatsLocked(ctx, emptyList())
+            File(ctx.filesDir, FILE_SUMMARY).delete()
+        }
+    }
+
+    fun clearAll(ctx: Context) {
+        synchronized(lock) {
+            File(ctx.filesDir, FILE_MEMORIES).delete()
+            File(ctx.filesDir, FILE_CHATS).delete()
             File(ctx.filesDir, FILE_SUMMARY).delete()
         }
     }

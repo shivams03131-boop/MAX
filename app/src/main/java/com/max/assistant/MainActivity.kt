@@ -380,6 +380,13 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                 if (activeDest != null) {
                     when (activeDest) {
                         StudioDestination.MIND -> MindScreen(onBack = { activeStudio = null })
+                        StudioDestination.MEMORY_DASHBOARD -> MemoryDashboardScreen(
+                            onBack = { activeStudio = null },
+                            onOpenSettingsIdentity = {
+                                activeStudio = null
+                                currentTab = MainNavTab.SETTINGS
+                            }
+                        )
                         StudioDestination.BACKUP -> BackupScreen(onBack = { activeStudio = null })
                         StudioDestination.IMAGE_GEN -> ImageGenScreen(onBack = { activeStudio = null })
                         StudioDestination.SCANNER_OCR -> ScannerScreen(onBack = { activeStudio = null })
@@ -418,11 +425,13 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                         MainNavTab.SETTINGS -> SettingsScreen(
                             uiState = state,
                             onUpdatePersonalization = { MaxController.updatePersonalization(it) },
+                            onUpdateUserIdentity = { MaxController.updateUserIdentity(it) },
                             onToggleLanguage = { MaxController.toggleLanguage() },
                             onOpenPersonalityRgb = { MaxController.openPersonalityRgbSheet() },
                             onOpenVoiceSettings = { showVoiceSettings = true },
                             onOpenAvatarPack = { MaxController.openAvatarPackSheet() },
                             onOpenMind = { navigateToStudio(StudioDestination.MIND) },
+                            onOpenMemoryDashboard = { navigateToStudio(StudioDestination.MEMORY_DASHBOARD) },
                             onOpenBackup = { navigateToStudio(StudioDestination.BACKUP) },
                             onOpenWatchman = {
                                 guardianSubTab = GuardianSubTab.WATCHMAN
