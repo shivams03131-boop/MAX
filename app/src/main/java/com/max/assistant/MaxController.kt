@@ -88,7 +88,10 @@ object MaxController {
         val showPersonalityRgbSheet: Boolean = false,
         val pendingContactsPermission: Boolean = false,
         val userIdentity: UserIdentityStore.UserIdentityProfile = UserIdentityStore.UserIdentityProfile(),
-        val pendingIdentityConfirmation: IdentityVoiceCommandParser.PendingIdentityConfirmation? = null
+        val pendingIdentityConfirmation: IdentityVoiceCommandParser.PendingIdentityConfirmation? = null,
+        val activeIncomingCall: CallSessionManager.IncomingCallState? = null,
+        val callScreeningRoleHeld: Boolean = false,
+        val readPhoneStateGranted: Boolean = false
     )
 
     private val _uiState = MutableStateFlow(UiState())
@@ -117,6 +120,7 @@ object MaxController {
     private var waveJob: Job? = null
     private var aiJob: Job? = null
     private var relistenJob: Job? = null
+    private var resumeListeningAfterCall = false
 
     // Duplicate command suppression & bounded non-silence retry backoff
     private var lastCommandNormalized: String = ""
@@ -235,6 +239,7 @@ object MaxController {
                 userIdentity = savedIdentity
             )
         }
+        CallStateMonitor.ensureRegistered(app)
         refreshDeviceStates(app)
 
         speech = SpeechListener(
@@ -279,7 +284,7 @@ object MaxController {
     fun attachListenService(service: ListenService) {
         attachedListenService = service
         if (ready) {
-            speech.updateContext(service, restartIfActive = false)
+            speech.updateContext(service, restartIfActive = speech.isCurrentlyListening())
         }
     }
 
@@ -413,10 +418,17 @@ object MaxController {
     fun refreshDeviceStates(ctx: Context = if (ready) app else throw IllegalStateException()) {
         val ignored = isIgnoringBatteryOptimizations(ctx)
         val snapshot = DeviceControlManager.getStatusSnapshot(ctx)
+        val screeningHeld = CallRoleHelper.isCallScreeningRoleHeld(ctx)
+        val phoneStateGranted = CallStateMonitor.hasReadPhoneStatePermission(ctx)
+        if (phoneStateGranted) {
+            CallStateMonitor.ensureRegistered(ctx)
+        }
         _uiState.update {
             it.copy(
                 batteryOptimizationIgnored = ignored,
-                deviceStatus = snapshot
+                deviceStatus = snapshot,
+                callScreeningRoleHeld = screeningHeld,
+                readPhoneStateGranted = phoneStateGranted
             )
         }
     }
@@ -460,7 +472,12 @@ object MaxController {
 
     private fun relisten(delayMs: Long = 350L) {
         relistenJob?.cancel()
-        if (!_uiState.value.conversationOn) return
+        val stateSnapshot = _uiState.value
+        if (!stateSnapshot.conversationOn) return
+        if (stateSnapshot.activeIncomingCall != null && ready && CallStateMonitor.hasReadPhoneStatePermission(app)) {
+            resumeListeningAfterCall = true
+            return
+        }
         relistenJob = scope.launch {
             delay(delayMs)
             val state = _uiState.value
@@ -1513,6 +1530,13 @@ object MaxController {
                 say(outcome.reply)
             }
             is CommandRouter.CommandOutcome.BackgroundLaunchBlocked -> {
+                VoiceGuardianStore.recordCommand(
+                    ctx = app,
+                    heardText = text,
+                    outcomeLabel = "Background Prompt (${outcome.appLabel})",
+                    succeeded = outcome.notificationPosted,
+                    errorDetail = outcome.reasonDetail
+                )
                 postSpeechEmotion = HaruState.SAD
                 say(outcome.reply)
             }
@@ -1924,6 +1948,48 @@ object MaxController {
         if (!ready) return
         postSpeechEmotion = HaruState.HAPPY
         say(message)
+    }
+
+    fun onIncomingCallSession(ctx: Context, session: CallSessionManager.IncomingCallState) {
+        init(ctx)
+        relistenJob?.cancel()
+        if (_uiState.value.conversationOn) {
+            resumeListeningAfterCall = true
+        }
+        if (speech.isCurrentlyListening()) {
+            speech.stop()
+        }
+        _uiState.update { it.copy(activeIncomingCall = session) }
+        VoiceGuardianStore.recordCommand(
+            ctx = app,
+            heardText = session.announcementText,
+            outcomeLabel = "Incoming Call (${session.callSessionId})",
+            succeeded = true
+        )
+        postSpeechEmotion = HaruState.HAPPY
+        say(session.announcementText)
+    }
+
+    fun syncIncomingCallStateOnly(session: CallSessionManager.IncomingCallState) {
+        _uiState.update { it.copy(activeIncomingCall = session) }
+    }
+
+    fun onCallAnsweredOrOffhook() {
+        if (_uiState.value.activeIncomingCall != null && speaking && ready) {
+            speaking = false
+            voice.stop()
+            _uiState.update { it.copy(haruState = HaruState.IDLE) }
+        }
+    }
+
+    fun onCallEnded() {
+        val shouldResume = resumeListeningAfterCall ||
+            (_uiState.value.conversationOn && ListenService.isServiceRunning())
+        resumeListeningAfterCall = false
+        _uiState.update { it.copy(activeIncomingCall = null) }
+        if (ready && shouldResume && _uiState.value.conversationOn && ListenService.isServiceRunning()) {
+            relisten(600L)
+        }
     }
 
     private fun extractQuickTimerSeconds(raw: String): Int? {

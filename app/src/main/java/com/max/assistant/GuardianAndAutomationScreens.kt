@@ -73,6 +73,7 @@ fun GuardianHubScreen(
     initialSubTab: GuardianSubTab = GuardianSubTab.VOICE_GUARDIAN,
     onEmergencyStopListening: () -> Unit,
     onUpdatePersonalization: (AssistantPersonalization) -> Unit,
+    onRequestCallScreeningRole: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var activeTab by remember(initialSubTab) { mutableStateOf(initialSubTab) }
@@ -112,7 +113,10 @@ fun GuardianHubScreen(
             )
             GuardianSubTab.WATCHMAN -> WatchmanSecurityPane(
                 personalization = uiState.personalization,
-                onUpdatePersonalization = onUpdatePersonalization
+                callScreeningRoleHeld = uiState.callScreeningRoleHeld,
+                readPhoneStateGranted = uiState.readPhoneStateGranted,
+                onUpdatePersonalization = onUpdatePersonalization,
+                onRequestCallScreeningRole = onRequestCallScreeningRole
             )
             GuardianSubTab.AUTOMATION -> AutomationStudioPane()
         }
@@ -245,11 +249,16 @@ private fun VoiceGuardianPane(
 @Composable
 private fun WatchmanSecurityPane(
     personalization: AssistantPersonalization,
-    onUpdatePersonalization: (AssistantPersonalization) -> Unit
+    callScreeningRoleHeld: Boolean,
+    readPhoneStateGranted: Boolean,
+    onUpdatePersonalization: (AssistantPersonalization) -> Unit,
+    onRequestCallScreeningRole: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val activity = ctx as? Activity
-    val audit = remember { WatchmanSecurityManager.auditPermissions(ctx) }
+    val audit = remember(callScreeningRoleHeld, readPhoneStateGranted) {
+        WatchmanSecurityManager.auditPermissions(ctx)
+    }
     var events by remember { mutableStateOf(WatchmanSecurityManager.loadSecurityEvents(ctx)) }
     val lockAvail = remember { BiometricLockHelper.inspectAvailability(ctx) }
     var lockFeedback by remember { mutableStateOf<String?>(null) }
@@ -265,6 +274,10 @@ private fun WatchmanSecurityPane(
     }
 
     fun openSystemPerm(action: String) {
+        if (action == "CALL_SCREENING") {
+            onRequestCallScreeningRole()
+            return
+        }
         val intent = when (action) {
             "ACCESSIBILITY" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             "NOTIFICATION_LISTENER" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)

@@ -3,6 +3,7 @@ package com.max.assistant
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.ActivityOptions
 import android.app.Application
 import android.app.KeyguardManager
 import android.app.Notification
@@ -302,11 +303,13 @@ object BackgroundLaunchPolicy {
         val safeIntent = Intent(launchIntent).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
+        val creatorOptions = createNotificationActivityOptionsBundle()
         val contentPendingIntent = PendingIntent.getActivity(
             ctx,
             contentReqCode,
             safeIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            creatorOptions
         )
 
         val proxyIntent = AppLaunchProxyActivity.createIntent(
@@ -321,7 +324,8 @@ object BackgroundLaunchPolicy {
             ctx,
             actionReqCode,
             proxyIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            creatorOptions
         )
 
         val title = if (isHindi) "$appLabel खोलें" else "Open $appLabel"
@@ -387,6 +391,19 @@ object BackgroundLaunchPolicy {
                 "Android बैकग्राउंड प्रतिबंध के कारण बैकग्राउंड से $appLabel सीधे नहीं खुल सका और नोटिफिकेशन अनुमति बंद है। खोलने के लिए MAX ऐप खोलें या नोटिफिकेशन अनुमति दें।"
             else ->
                 "Android's background launch restriction blocked opening $appLabel directly, and notifications are disabled. Open MAX or enable notifications to launch it."
+        }
+    }
+
+    internal fun createNotificationActivityOptionsBundle(): Bundle? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return null
+        return try {
+            ActivityOptions.makeBasic()
+                .setPendingIntentCreatorBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                )
+                .toBundle()
+        } catch (_: Throwable) {
+            null
         }
     }
 

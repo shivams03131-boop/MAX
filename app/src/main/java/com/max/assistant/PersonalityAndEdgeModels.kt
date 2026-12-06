@@ -250,7 +250,8 @@ data class AssistantPersonalization(
     val appLockEnabled: Boolean = false,
     val scheduledBackupEnabled: Boolean = true,
     val watchmanAlertsEnabled: Boolean = true,
-    val lowBatteryAlertThreshold: Int = 18
+    val lowBatteryAlertThreshold: Int = 18,
+    val incomingCallAnnouncementsEnabled: Boolean = true
 ) {
     fun sanitized(): AssistantPersonalization = copy(
         wakePhrases = wakePhrases.map { it.trim() }.filter { it.isNotEmpty() }.distinct().ifEmpty {
@@ -322,7 +323,8 @@ class MaxPreferenceStore(ctx: Context) {
             appLockEnabled = prefs.getBoolean(KEY_APP_LOCK, false),
             scheduledBackupEnabled = prefs.getBoolean(KEY_SCHEDULED_BACKUP, true),
             watchmanAlertsEnabled = prefs.getBoolean(KEY_WATCHMAN_ALERTS, true),
-            lowBatteryAlertThreshold = prefs.getInt(KEY_LOW_BATTERY_PCT, 18)
+            lowBatteryAlertThreshold = prefs.getInt(KEY_LOW_BATTERY_PCT, 18),
+            incomingCallAnnouncementsEnabled = prefs.getBoolean(KEY_INCOMING_CALL_ANNOUNCEMENTS, true)
         ).sanitized()
     }
 
@@ -336,8 +338,16 @@ class MaxPreferenceStore(ctx: Context) {
             .putBoolean(KEY_SCHEDULED_BACKUP, safe.scheduledBackupEnabled)
             .putBoolean(KEY_WATCHMAN_ALERTS, safe.watchmanAlertsEnabled)
             .putInt(KEY_LOW_BATTERY_PCT, safe.lowBatteryAlertThreshold)
+            .putBoolean(KEY_INCOMING_CALL_ANNOUNCEMENTS, safe.incomingCallAnnouncementsEnabled)
             .apply()
         return safe
+    }
+
+    fun isBackgroundListeningEnabled(): Boolean =
+        prefs.getBoolean(KEY_BG_LISTENING_ENABLED, false)
+
+    fun setBackgroundListeningEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BG_LISTENING_ENABLED, enabled).apply()
     }
 
     companion object {
@@ -355,5 +365,7 @@ class MaxPreferenceStore(ctx: Context) {
         private const val KEY_SCHEDULED_BACKUP = "scheduled_backup_enabled"
         private const val KEY_WATCHMAN_ALERTS = "watchman_alerts_enabled"
         private const val KEY_LOW_BATTERY_PCT = "low_battery_alert_pct"
+        private const val KEY_INCOMING_CALL_ANNOUNCEMENTS = "incoming_call_announcements_enabled"
+        private const val KEY_BG_LISTENING_ENABLED = "background_listening_enabled"
     }
 }

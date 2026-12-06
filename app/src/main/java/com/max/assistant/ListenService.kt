@@ -115,25 +115,39 @@ class ListenService : Service() {
         }
 
         val alreadyActive = !isRunning.compareAndSet(false, true)
+        MaxPreferenceStore(applicationContext).setBackgroundListeningEnabled(true)
         acquireWakeLock()
         ensureAppCheckConfigured(applicationContext)
         MaxController.init(applicationContext)
         MaxController.attachListenService(this)
         if (!alreadyActive || !MaxController.uiState.value.conversationOn) {
             MaxController.setConversation(true)
+        } else if (action == ACTION_START_LISTENING) {
+            MaxController.retryListening()
+            updateNotification(this, currentSubtitle(this))
         } else {
             MaxController.ensureBackgroundListeningAlive()
         }
         return START_NOT_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (isRunning.get()) {
+            Log.i(TAG, "MainActivity task removed while ListenService is active; keeping FGS alive.")
+            updateNotification(this, currentSubtitle(this))
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onTimeout(startId: Int) {
         Log.w(TAG, "Foreground service timeout triggered (API 34+); stopping microphone capture.")
+        MaxPreferenceStore(applicationContext).setBackgroundListeningEnabled(false)
         shutdownServiceAndCapture()
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "Foreground service timeout triggered for type=$fgsType (API 35+); stopping.")
+        MaxPreferenceStore(applicationContext).setBackgroundListeningEnabled(false)
         shutdownServiceAndCapture()
     }
 
@@ -148,6 +162,7 @@ class ListenService : Service() {
 
     private fun shutdownServiceAndCapture() {
         isRunning.set(false)
+        MaxPreferenceStore(applicationContext).setBackgroundListeningEnabled(false)
         releaseWakeLock()
         stopForegroundSafely()
         MaxController.init(applicationContext)
@@ -253,6 +268,7 @@ class ListenService : Service() {
 
         fun stop(ctx: Context) {
             isRunning.set(false)
+            MaxPreferenceStore(ctx).setBackgroundListeningEnabled(false)
             MaxController.setConversation(false)
             try {
                 ctx.stopService(Intent(ctx, ListenService::class.java))
@@ -300,8 +316,24 @@ class ListenService : Service() {
                 context,
                 100,
                 openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                BackgroundLaunchPolicy.createNotificationActivityOptionsBundle()
+            )
+
+            val startIntent = Intent(context, ListenService::class.java).apply {
+                action = ACTION_START_LISTENING
+            }
+            val startPendingIntent = PendingIntent.getService(
+                context,
+                103,
+                startIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val startAction = Notification.Action.Builder(
+                null,
+                context.getString(R.string.notification_action_start),
+                startPendingIntent
+            ).build()
 
             val stopIntent = Intent(context, ListenService::class.java).apply {
                 action = ACTION_STOP_LISTENING
@@ -334,6 +366,12 @@ class ListenService : Service() {
                 retryPendingIntent
             ).build()
 
+            val openMaxAction = Notification.Action.Builder(
+                null,
+                context.getString(R.string.notification_action_open_max),
+                openAppPendingIntent
+            ).build()
+
             val builder = Notification.Builder(context, CHANNEL_ID)
                 .setContentTitle(context.getString(R.string.notification_listening_title))
                 .setContentText(subtitle)
@@ -342,11 +380,15 @@ class ListenService : Service() {
                 .setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .setContentIntent(openAppPendingIntent)
-                .addAction(stopAction)
 
             if (!MaxController.uiState.value.errorMessage.isNullOrBlank()) {
                 builder.addAction(retryAction)
+            } else {
+                builder.addAction(startAction)
             }
+            builder.addAction(stopAction)
+            builder.addAction(openMaxAction)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             }

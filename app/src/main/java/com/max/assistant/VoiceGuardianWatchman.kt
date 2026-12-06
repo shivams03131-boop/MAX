@@ -210,6 +210,26 @@ object WatchmanSecurityManager {
             )
             add(
                 PermissionAuditItem(
+                    id = "phone_state",
+                    title = "Phone State (READ_PHONE_STATE)",
+                    purpose = "Clear caller session & resume voice when calls end",
+                    granted = has(Manifest.permission.READ_PHONE_STATE),
+                    settingsAction = "APP_DETAILS"
+                )
+            )
+            if (CallRoleHelper.isCallScreeningSupported()) {
+                add(
+                    PermissionAuditItem(
+                        id = "call_screening",
+                        title = "Caller ID Screening Role",
+                        purpose = "Detect and announce incoming caller IDs on Android 10–15",
+                        granted = CallRoleHelper.isCallScreeningRoleHeld(ctx),
+                        settingsAction = "CALL_SCREENING"
+                    )
+                )
+            }
+            add(
+                PermissionAuditItem(
                     id = "notifications",
                     title = "Notifications (POST_NOTIFICATIONS)",
                     purpose = "Foreground service badge, reminders & alerts",

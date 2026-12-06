@@ -77,7 +77,7 @@ object CommandRouter {
     }
 
     private val WAKE_PREFIX_REGEX = Regex(
-        "^(?:(?:hey|hi|hii|ok|okay|hello|हे|हाय|हेलो|हैलो|ओके|सुनो|अरे)\\s+)?(?:max|मैक्स|मेक्स|मैक्क्स|macs|mex|macks)[,\\s:।-]+",
+        "^(?:(?:hey|hi|hii|ok|okay|hello|हे|हाय|हेलो|हैलो|ओके|सुनो|अरे)\\s+)?(?:max|मैक्स|मेक्स|मैक्क्स|macs|mex|macks)[,.:\\s।-]+",
         RegexOption.IGNORE_CASE
     )
     private val WAKE_SUFFIX_REGEX = Regex(

@@ -78,6 +78,7 @@ internal fun HomeDashboardScreen(
     onRequestBluetoothConnectPermission: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onOpenStudio: (StudioDestination) -> Unit,
+    onRequestCallScreeningRole: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
@@ -165,6 +166,7 @@ internal fun HomeDashboardScreen(
                         },
                         onDismissDevicePermission = { MaxController.dismissPendingDevicePermission() },
                         onOpenStudio = onOpenStudio,
+                        onRequestCallScreeningRole = onRequestCallScreeningRole,
                         scrollableCards = false
                     )
                 }
@@ -233,6 +235,7 @@ internal fun HomeDashboardScreen(
                     },
                     onDismissDevicePermission = { MaxController.dismissPendingDevicePermission() },
                     onOpenStudio = onOpenStudio,
+                    onRequestCallScreeningRole = onRequestCallScreeningRole,
                     scrollableCards = false
                 )
             }
@@ -299,7 +302,8 @@ internal fun HomeDashboardScreen(
                         }
                     },
                     onDismissDevicePermission = { MaxController.dismissPendingDevicePermission() },
-                    onOpenStudio = onOpenStudio
+                    onOpenStudio = onOpenStudio,
+                    onRequestCallScreeningRole = onRequestCallScreeningRole
                 )
             }
         }
@@ -430,6 +434,7 @@ private fun TranscriptAndControls(
     onGrantDevicePermission: (DeviceControlManager.PermissionKind) -> Unit,
     onDismissDevicePermission: () -> Unit,
     onOpenStudio: (StudioDestination) -> Unit,
+    onRequestCallScreeningRole: () -> Unit = {},
     scrollableCards: Boolean = true
 ) {
     val ctx = LocalContext.current
@@ -550,6 +555,45 @@ private fun TranscriptAndControls(
             Modifier.fillMaxWidth()
         }
     ) {
+        state.activeIncomingCall?.let { incoming ->
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("incoming_call_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Call,
+                        contentDescription = stringResource(R.string.call_screening_role_title),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        val callerTitle = when {
+                            incoming.isUnknownOrPrivate -> "Unknown Number"
+                            !incoming.contactName.isNullOrBlank() -> "${incoming.contactName} (${incoming.displayNumber})"
+                            else -> incoming.displayNumber
+                        }
+                        Text(
+                            text = callerTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = incoming.announcementText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+        }
+
         if (state.conversationOn && !state.batteryOptimizationIgnored) {
             Surface(
                 color = MaxSurfaceVariant,
@@ -808,6 +852,42 @@ private fun TranscriptAndControls(
                         Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.cd_retry_icon), modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(stringResource(R.string.btn_retry), maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        if (CallRoleHelper.isCallScreeningSupported() &&
+            !state.callScreeningRoleHeld &&
+            state.personalization.incomingCallAnnouncementsEnabled
+        ) {
+            Surface(
+                color = MaxSurfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("enable_call_screening_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Call, contentDescription = null, tint = MaxPrimary, modifier = Modifier.size(18.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.call_screening_role_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = stringResource(R.string.call_screening_role_needed),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onRequestCallScreeningRole,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("enable_call_screening_button")
+                    ) {
+                        Text(stringResource(R.string.btn_enable_call_screening), maxLines = 1)
                     }
                 }
             }

@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -223,6 +224,26 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
         ActivityResultContracts.RequestPermission()
     ) { _ -> MaxController.dismissContactsPermissionPrompt() }
 
+    val roleRequestLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        MaxController.refreshDeviceStates(ctx)
+    }
+
+    fun requestCallScreeningRole() {
+        val roleIntent = CallRoleHelper.createRequestCallScreeningRoleIntent(ctx)
+        if (roleIntent != null) {
+            runCatching { roleRequestLauncher.launch(roleIntent) }
+        } else {
+            runCatching {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+
     val credentialUnlockLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
@@ -259,6 +280,7 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
             add(Manifest.permission.RECORD_AUDIO)
             add(Manifest.permission.CALL_PHONE)
             add(Manifest.permission.ANSWER_PHONE_CALLS)
+            add(Manifest.permission.READ_PHONE_STATE)
             add(Manifest.permission.READ_CONTACTS)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
@@ -269,6 +291,13 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
         if (perms.isNotEmpty()) {
             delay(500)
             permsLauncher.launch(perms)
+        }
+        MaxController.refreshDeviceStates(ctx)
+        if (MaxPreferenceStore(ctx).isBackgroundListeningEnabled() &&
+            !ListenService.isServiceRunning() &&
+            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            startForegroundVoiceSafely()
         }
         MaxController.greetIfNeeded()
     }
@@ -397,7 +426,8 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                             uiState = state,
                             initialSubTab = GuardianSubTab.AUTOMATION,
                             onEmergencyStopListening = { MaxController.emergencyStopListening() },
-                            onUpdatePersonalization = { MaxController.updatePersonalization(it) }
+                            onUpdatePersonalization = { MaxController.updatePersonalization(it) },
+                            onRequestCallScreeningRole = ::requestCallScreeningRole
                         )
                     }
                 } else {
@@ -410,7 +440,8 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                             onAlwaysListenClick = ::onAlwaysListenClick,
                             onRequestBluetoothConnectPermission = ::requestBluetoothConnectPermission,
                             onOpenVoiceSettings = { showVoiceSettings = true },
-                            onOpenStudio = ::navigateToStudio
+                            onOpenStudio = ::navigateToStudio,
+                            onRequestCallScreeningRole = ::requestCallScreeningRole
                         )
                         MainNavTab.STUDIOS -> StudiosHubScreen(
                             onOpenStudio = ::navigateToStudio,
@@ -420,7 +451,8 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                             uiState = state,
                             initialSubTab = guardianSubTab,
                             onEmergencyStopListening = { MaxController.emergencyStopListening() },
-                            onUpdatePersonalization = { MaxController.updatePersonalization(it) }
+                            onUpdatePersonalization = { MaxController.updatePersonalization(it) },
+                            onRequestCallScreeningRole = ::requestCallScreeningRole
                         )
                         MainNavTab.SETTINGS -> SettingsScreen(
                             uiState = state,
@@ -436,7 +468,8 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                             onOpenWatchman = {
                                 guardianSubTab = GuardianSubTab.WATCHMAN
                                 currentTab = MainNavTab.GUARDIAN
-                            }
+                            },
+                            onRequestCallScreeningRole = ::requestCallScreeningRole
                         )
                     }
                 }

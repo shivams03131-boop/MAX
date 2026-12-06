@@ -43,12 +43,18 @@
     <string name="notification_listening_title">MAX सुन रही है</string>
     <string name="notification_listening_wake_subtitle">"Hey MAX" या "Hello MAX" सुन रही हूँ · बंद करने के लिए "Stop MAX"</string>
     <string name="notification_listening_direct_subtitle">सीधे कमांड सुन रही हूँ · बंद करने के लिए Stop दबाएं</string>
+    <string name="notification_action_start">Start Listening</string>
     <string name="notification_action_stop">Stop Listening</string>
+    <string name="notification_action_open_max">Open MAX</string>
     <string name="mic_permission_needed_hi">पहले माइक्रोफ़ोन की अनुमति दीजिए।</string>
     <string name="mic_permission_needed_en">Please allow microphone permission first.</string>
 
     <string name="bg_listening_active_wake">बैकग्राउंड में सक्रिय: "Hey MAX" / "Hello MAX" सुन रही है ("Stop MAX" से बंद करें)</string>
     <string name="bg_listening_active_direct">बैकग्राउंड में सक्रिय: सीधे कमांड सुन रही है</string>
+    <string name="call_screening_role_title">Incoming Call Detection (Call Screening)</string>
+    <string name="call_screening_role_enabled">Caller ID Screening Active</string>
+    <string name="call_screening_role_needed">Enable MAX as Call Screening app to detect and announce incoming caller numbers on Android 10–15.</string>
+    <string name="btn_enable_call_screening">Enable Call Screening</string>
     <string name="battery_opt_title">बैकग्राउंड बैटरी सेटिंग (वैकल्पिक)</string>
     <string name="battery_opt_desc">कुछ Android फ़ोनों में बैटरी ऑप्टिमाइज़ेशन लंबे बैकग्राउंड लिसनिंग को सीमित कर सकता है; यह Android के माइक या बैकग्राउंड लॉन्च नियमों को बायपास नहीं करता।</string>
     <string name="btn_battery_settings">Battery Settings</string>

@@ -220,6 +220,7 @@ fun SettingsScreen(
     onOpenMemoryDashboard: () -> Unit = onOpenMind,
     onOpenBackup: () -> Unit,
     onOpenWatchman: () -> Unit,
+    onRequestCallScreeningRole: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val p = uiState.personalization
@@ -443,6 +444,28 @@ fun SettingsScreen(
                     onValueChange = { onUpdatePersonalization(p.copy(lowBatteryAlertThreshold = it.roundToInt())) },
                     valueRange = 5f..40f
                 )
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Incoming Call Voice Announcements", style = MaterialTheme.typography.bodyMedium)
+                        Text("Speak caller name or number when phone rings", style = MaterialTheme.typography.labelSmall, color = MaxSecondary)
+                    }
+                    Switch(
+                        checked = p.incomingCallAnnouncementsEnabled,
+                        onCheckedChange = { onUpdatePersonalization(p.copy(incomingCallAnnouncementsEnabled = it)) },
+                        modifier = Modifier.testTag("settings_call_announcements_switch")
+                    )
+                }
+                if (CallRoleHelper.isCallScreeningSupported()) {
+                    OutlinedButton(
+                        onClick = onRequestCallScreeningRole,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_call_screening_button")
+                    ) {
+                        Text(
+                            if (uiState.callScreeningRoleHeld) "Caller ID Screening Role: Active"
+                            else "Enable Caller ID / Call Screening"
+                        )
+                    }
+                }
             }
         }
 
