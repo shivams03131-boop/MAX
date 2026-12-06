@@ -2,9 +2,11 @@ plugins {
     alias(libs.plugins.android.library)
 }
 
+val maxCompileSdk = project.findProperty("max.compileSdk")?.toString()?.trim()?.toIntOrNull() ?: 36
+
 android {
     namespace = "com.live2d.sdk.cubism.framework"
-    compileSdk = 36
+    compileSdk = maxCompileSdk
 
     defaultConfig {
         minSdk = 26

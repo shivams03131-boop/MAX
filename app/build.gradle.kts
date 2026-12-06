@@ -4,9 +4,11 @@ plugins {
     alias(libs.plugins.google.services)
 }
 
+val maxCompileSdk = project.findProperty("max.compileSdk")?.toString()?.trim()?.toIntOrNull() ?: 36
+
 android {
     namespace = "com.max.assistant"
-    compileSdk = 36
+    compileSdk = maxCompileSdk
 
     defaultConfig {
         applicationId = "com.aistudio.maxassistant.kxmpzq"
