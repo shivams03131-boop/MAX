@@ -33,9 +33,40 @@ android {
         ?: project.findProperty("RELEASE_KEY_PASSWORD")?.toString())
         ?.trim()
         .orEmpty()
+    val configuredStoreType = (System.getenv("RELEASE_STORE_TYPE")
+        ?: project.findProperty("RELEASE_STORE_TYPE")?.toString())
+        ?.trim()
+        ?.lowercase()
+        .orEmpty()
     val releaseKeystoreFile = releaseKeystorePath.takeIf { it.isNotEmpty() }?.let { file(it) }
+    val releaseStoreType = when {
+        configuredStoreType.isNotEmpty() -> configuredStoreType
+        releaseKeystoreFile != null && releaseKeystoreFile.isFile -> {
+            val header = releaseKeystoreFile.inputStream().use { stream ->
+                ByteArray(4).also { buf ->
+                    val read = stream.read(buf)
+                    if (read < 4) buf.fill(0)
+                }
+            }
+            val isJksMagic = header[0] == 0xFE.toByte() &&
+                header[1] == 0xED.toByte() &&
+                header[2] == 0xFE.toByte() &&
+                header[3] == 0xED.toByte()
+            if (isJksMagic) {
+                "jks"
+            } else {
+                when (releaseKeystoreFile.extension.lowercase()) {
+                    "jks" -> "jks"
+                    "p12", "pfx", "pkcs12" -> "pkcs12"
+                    else -> "pkcs12"
+                }
+            }
+        }
+        else -> "pkcs12"
+    }
     val hasReleaseSigning = releaseKeystoreFile != null &&
         releaseKeystoreFile.isFile &&
+        releaseKeystoreFile.canRead() &&
         releaseStorePassword.isNotEmpty() &&
         releaseKeyAlias.isNotEmpty() &&
         releaseKeyPassword.isNotEmpty()
@@ -50,6 +81,7 @@ android {
         if (hasReleaseSigning) {
             create("release") {
                 storeFile = releaseKeystoreFile
+                storeType = releaseStoreType
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
@@ -71,6 +103,30 @@ android {
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
+        }
+    }
+
+    gradle.taskGraph.whenReady {
+        val releaseTasks = allTasks.any { task ->
+            task.path == ":app:assembleRelease" ||
+                task.path == ":app:bundleRelease" ||
+                task.path == ":app:packageRelease" ||
+                task.path == ":app:packageReleaseBundle"
+        }
+        if (releaseTasks && !hasReleaseSigning) {
+            val missing = buildList {
+                if (releaseKeystorePath.isEmpty()) {
+                    add("RELEASE_KEYSTORE_PATH")
+                } else if (releaseKeystoreFile == null || !releaseKeystoreFile.isFile || !releaseKeystoreFile.canRead()) {
+                    add("RELEASE_KEYSTORE_PATH (file missing or unreadable)")
+                }
+                if (releaseStorePassword.isEmpty()) add("RELEASE_STORE_PASSWORD")
+                if (releaseKeyAlias.isEmpty()) add("RELEASE_KEY_ALIAS")
+                if (releaseKeyPassword.isEmpty()) add("RELEASE_KEY_PASSWORD")
+            }
+            throw GradleException(
+                "Release signing is not configured. Missing signing parameter(s): ${missing.joinToString(", ")}"
+            )
         }
     }
 

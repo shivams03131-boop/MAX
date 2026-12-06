@@ -1,0 +1,348 @@
+name: MAX Android Build & Release
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+  workflow_call:
+
+jobs:
+  build:
+    name: Build Debug APK & Run Unit Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+
+      - name: Accept Android SDK licenses non-interactively
+        shell: bash
+        run: |
+          set +o pipefail
+          SDKMANAGER_BIN="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER_BIN" ]; then
+            SDKMANAGER_BIN="$(command -v sdkmanager || true)"
+          fi
+          if [ -n "$SDKMANAGER_BIN" ]; then
+            yes | "$SDKMANAGER_BIN" --licenses >/dev/null
+            "$SDKMANAGER_BIN" "platform-tools" "platforms;android-36" "build-tools;36.0.0" >/dev/null
+          else
+            echo "::error::Android sdkmanager executable not found."
+            exit 1
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Verify Gradle Wrapper and permissions
+        run: |
+          test -f gradlew
+          test -f gradle/wrapper/gradle-wrapper.jar
+          test -f gradle/wrapper/gradle-wrapper.properties
+          chmod +x gradlew
+
+      - name: Prepare debug signing keystore
+        run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -noprompt \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Verify Firebase project and package linkage
+        run: |
+          if [ ! -s app/google-services.json ]; then
+            echo "::error::Missing or empty app/google-services.json in $(pwd)."
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, sys
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          project_id = data.get("project_info", {}).get("project_id")
+          pkgs = [
+              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              for c in data.get("client", [])
+          ]
+          if project_id != "max-ai-ff190":
+              print(f"::error::Unexpected Firebase project_id '{project_id}'; expected 'max-ai-ff190'.")
+              sys.exit(1)
+          if "com.aistudio.maxassistant.kxmpzq" not in pkgs:
+              print(f"::error::Package 'com.aistudio.maxassistant.kxmpzq' not found in google-services.json.")
+              sys.exit(1)
+          print(f"Verified google-services.json: project_id={project_id}, package=com.aistudio.maxassistant.kxmpzq")
+          PY
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Upload Unit Test Reports on Failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: MAX-unit-test-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: MAX-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+  release:
+    name: Build, Sign & Verify Release APK & AAB
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Validate & Decode Release Signing Secrets
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          MISSING=()
+          [ -n "${RELEASE_KEYSTORE_BASE64//[[:space:]]/}" ] || MISSING+=("RELEASE_KEYSTORE_BASE64")
+          [ -n "${RELEASE_STORE_PASSWORD:-}" ] || MISSING+=("RELEASE_STORE_PASSWORD")
+          [ -n "${RELEASE_KEY_ALIAS//[[:space:]]/}" ] || MISSING+=("RELEASE_KEY_ALIAS")
+          [ -n "${RELEASE_KEY_PASSWORD:-}" ] || MISSING+=("RELEASE_KEY_PASSWORD")
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::Release signing failed: missing required GitHub Actions secret(s): ${MISSING[*]}. Configure all four secrets under Repository Settings -> Secrets and variables -> Actions -> Repository secrets (not Environment secrets or Variables)."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="$RUNNER_TEMP/max-release.p12"
+          export KEYSTORE_FILE
+          STORE_TYPE="$(python3 - <<'PY'
+          import base64, os, sys
+
+          raw = os.environ.get("RELEASE_KEYSTORE_BASE64", "").strip()
+          if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+              raw = raw[1:-1]
+          cleaned = "".join(raw.split())
+          if not cleaned:
+              print("::error::RELEASE_KEYSTORE_BASE64 is empty after stripping whitespace.", file=sys.stderr)
+              sys.exit(1)
+          rem = len(cleaned) % 4
+          if rem:
+              cleaned += "=" * (4 - rem)
+          try:
+              decoded = base64.b64decode(cleaned, validate=True)
+          except Exception:
+              print("::error::Failed to decode RELEASE_KEYSTORE_BASE64. Ensure it is valid Base64 of your PKCS12 keystore.", file=sys.stderr)
+              sys.exit(1)
+          if len(decoded) < 32:
+              print("::error::Decoded release keystore is too small to be a valid PKCS12/JKS keystore.", file=sys.stderr)
+              sys.exit(1)
+
+          out_path = os.environ["KEYSTORE_FILE"]
+          with open(out_path, "wb") as f:
+              f.write(decoded)
+          os.chmod(out_path, 0o600)
+
+          store_type = "jks" if decoded[:4] == b"\xfe\xed\xfe\xed" else "pkcs12"
+          print(store_type)
+          PY
+          )"
+
+          if [ ! -f "$KEYSTORE_FILE" ] || [ ! -r "$KEYSTORE_FILE" ] || [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Decoded release keystore file is missing, unreadable, or empty."
+            exit 1
+          fi
+
+          if ! keytool -list -noprompt \
+            -keystore "$KEYSTORE_FILE" \
+            -storetype "$STORE_TYPE" \
+            -storepass:env RELEASE_STORE_PASSWORD \
+            -alias "$RELEASE_KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::Release keystore verification failed: keystore could not be unlocked or configured alias was not found. Verify RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, and RELEASE_KEY_ALIAS."
+            exit 1
+          fi
+
+          keytool -list -v -noprompt \
+            -keystore "$KEYSTORE_FILE" \
+            -storetype "$STORE_TYPE" \
+            -storepass:env RELEASE_STORE_PASSWORD \
+            -alias "$RELEASE_KEY_ALIAS" | grep -E "SHA1:|SHA256:" || true
+
+          echo "RELEASE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "RELEASE_STORE_TYPE=$STORE_TYPE" >> "$GITHUB_ENV"
+          echo "Release keystore decoded (storeType=$STORE_TYPE), readable, and alias verified in runner temporary storage."
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+
+      - name: Accept Android SDK licenses non-interactively
+        shell: bash
+        run: |
+          set +o pipefail
+          SDKMANAGER_BIN="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER_BIN" ]; then
+            SDKMANAGER_BIN="$(command -v sdkmanager || true)"
+          fi
+          if [ -n "$SDKMANAGER_BIN" ]; then
+            yes | "$SDKMANAGER_BIN" --licenses >/dev/null
+            "$SDKMANAGER_BIN" "platform-tools" "platforms;android-36" "build-tools;36.0.0" >/dev/null
+          else
+            echo "::error::Android sdkmanager executable not found."
+            exit 1
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Verify Gradle Wrapper and Firebase Config
+        run: |
+          set -euo pipefail
+          test -f gradlew
+          chmod +x gradlew
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          test -s app/google-services.json
+          python3 - <<'PY'
+          import json, sys
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          project_id = data.get("project_info", {}).get("project_id")
+          pkgs = [
+              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              for c in data.get("client", [])
+          ]
+          if project_id != "max-ai-ff190" or "com.aistudio.maxassistant.kxmpzq" not in pkgs:
+              print("::error::Invalid Firebase project or applicationId in app/google-services.json.")
+              sys.exit(1)
+          print(f"Verified google-services.json: project_id={project_id}, package=com.aistudio.maxassistant.kxmpzq")
+          PY
+
+      - name: Build Signed Release APK & App Bundle (AAB)
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
+          test -s app/build/outputs/apk/release/app-release.apk
+          test -s app/build/outputs/bundle/release/app-release.aab
+
+      - name: Verify Release App Check Isolation (Play Integrity Only, No Debug Provider)
+        run: |
+          python3 - <<'PY'
+          import sys, zipfile
+
+          artifacts = [
+              ("Release APK", "app/build/outputs/apk/release/app-release.apk"),
+              ("Release AAB", "app/build/outputs/bundle/release/app-release.aab"),
+          ]
+          for label, path in artifacts:
+              with zipfile.ZipFile(path) as z:
+                  dex_names = [n for n in z.namelist() if n.endswith(".dex")]
+                  if not dex_names:
+                      print(f"::error::No DEX files found inside {label} ({path}).")
+                      sys.exit(1)
+                  dex_bytes = [z.read(n) for n in dex_names]
+                  has_play_integrity = any(b"PlayIntegrityAppCheckProviderFactory" in d for d in dex_bytes)
+                  has_debug_factory = any(b"DebugAppCheckProviderFactory" in d for d in dex_bytes)
+                  has_debug_pkg = any(b"firebase.appcheck.debug" in d for d in dex_bytes)
+                  has_debug_extra = any(b"FIREBASE_APPCHECK_DEBUG_TOKEN" in d for d in dex_bytes)
+              print(
+                  f"{label} -> PlayIntegrity={has_play_integrity}, "
+                  f"DebugFactory={has_debug_factory}, DebugPkg={has_debug_pkg}, DebugExtra={has_debug_extra}"
+              )
+              if not has_play_integrity or has_debug_factory or has_debug_pkg or has_debug_extra:
+                  print(f"::error::{label} App Check isolation check failed.")
+                  sys.exit(1)
+          PY
+
+      - name: Verify Signed Release APK and AAB Signatures
+        run: |
+          set -euo pipefail
+          AAB_PATH="app/build/outputs/bundle/release/app-release.aab"
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+
+          VERIFY_OUT="$(jarsigner -verify "$AAB_PATH")"
+          printf '%s\n' "${VERIFY_OUT%%$'\n'*}"
+          if echo "$VERIFY_OUT" | grep -qi "unsigned"; then
+            echo "::error::Release AAB is unsigned!"
+            exit 1
+          fi
+          if ! echo "$VERIFY_OUT" | grep -qi "jar verified"; then
+            echo "::error::Release AAB jarsigner verification did not report 'jar verified'."
+            exit 1
+          fi
+          keytool -printcert -jarfile "$AAB_PATH" | grep -E "SHA1:|SHA256:"
+
+          APKSIGNER_BIN="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/36.0.0/apksigner"
+          if [ ! -x "$APKSIGNER_BIN" ]; then
+            APKSIGNER_BIN="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner -type f | sort | tail -n 1)"
+          fi
+          "$APKSIGNER_BIN" verify --print-certs "$APK_PATH"
+
+      - name: Clean up temporary Release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/max-release.p12"
+
+      - name: Upload Signed Release APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: MAX-release-apk-signed
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Upload Signed Release AAB Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: MAX-release-aab-signed
+          path: app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error

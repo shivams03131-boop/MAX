@@ -16,16 +16,17 @@ This guide documents how to sign, verify, distribute, and validate **MAX AI** (`
 
 ---
 
-## 2. Create Your Upload Keystore (Once, Outside Git)
+## 2. Existing / Upload Keystore (Once, Outside Git)
 
 > **Important:** Never commit `.jks`, `.keystore`, `.p12`, passwords, or private keys to Git. Store your keystore and passwords in an encrypted password manager / vault. `.gitignore` already excludes `*.jks`, `*.p12`, `*release*.keystore`, and `upload-keystore*`.
 
-Generate an upload keystore on your trusted machine:
+Use your existing PKCS12 keystore (for example `max-release.p12` with alias `max-release`). If you do not yet have one on your local machine, generate a PKCS12 keystore outside the repo:
 
 ```bash
 keytool -genkeypair -v \
-  -keystore max-upload-keystore.jks \
-  -alias max-upload \
+  -keystore max-release.p12 \
+  -storetype PKCS12 \
+  -alias max-release \
   -keyalg RSA \
   -keysize 2048 \
   -validity 10000
@@ -34,46 +35,48 @@ keytool -genkeypair -v \
 Inspect and copy the **public** SHA-1 and SHA-256 fingerprints for reference:
 
 ```bash
-keytool -list -v -keystore max-upload-keystore.jks -alias max-upload | grep -E "SHA1:|SHA256:"
+keytool -list -v -keystore max-release.p12 -storetype PKCS12 -alias max-release | grep -E "SHA1:|SHA256:"
 ```
 
 Encode the keystore as single-line Base64 (for GitHub Actions):
 
 - **Linux / macOS**:
   ```bash
-  base64 -i max-upload-keystore.jks | tr -d '\n'
+  base64 -w 0 max-release.p12
+  # or on macOS:
+  base64 -i max-release.p12 | tr -d '\n'
   ```
 - **PowerShell (Windows)**:
   ```powershell
-  [Convert]::ToBase64String([IO.File]::ReadAllBytes("max-upload-keystore.jks"))
+  [Convert]::ToBase64String([IO.File]::ReadAllBytes("max-release.p12"))
   ```
 
 ---
 
 ## 3. Configure GitHub Actions Secrets & Build Signed Release AAB
 
-In your GitHub repository go to **Settings → Secrets and variables → Actions → Repository secrets** and add:
+In your GitHub repository go to **Settings → Secrets and variables → Actions → Repository secrets** (do **not** place them under **Environment secrets** or the **Variables** tab) and add:
 
 | Secret Name | Value |
 | --- | --- |
-| `RELEASE_KEYSTORE_BASE64` | Single-line Base64 string of `max-upload-keystore.jks` |
+| `RELEASE_KEYSTORE_BASE64` | Single-line Base64 string of your PKCS12/JKS keystore (`max-release.p12`) |
 | `RELEASE_STORE_PASSWORD` | Keystore password |
-| `RELEASE_KEY_ALIAS` | Key alias (e.g., `max-upload`) |
+| `RELEASE_KEY_ALIAS` | Key alias (e.g., `max-release`) |
 | `RELEASE_KEY_PASSWORD` | Key password |
 
-Then push to `main`/`master` or run **Actions → MAX Android Build → Run workflow**.
+Then push to `main`/`master` or run **Actions → MAX Android Build & Release → Run workflow** (`.github/workflows/build-apk.yml`).
 
 What the two-job workflow enforces automatically:
 1. **`build` job**: Verifies `app/google-services.json` (`max-ai-ff190`, `com.aistudio.maxassistant.kxmpzq`), runs `:app:testDebugUnitTest`, builds `:app:assembleDebug`, and uploads **`MAX-debug-apk`**.
 2. **`release` job (`needs: build`)**:
-   - Explicitly checks all four secrets (`RELEASE_KEYSTORE_BASE64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`) and **fails with an exact error naming any missing secret** rather than silently producing unsigned release builds.
-   - Decodes the upload keystore into `$RUNNER_TEMP/release-upload.jks` and validates it with `keytool` without exposing passwords/secrets in logs.
+   - Explicitly checks all four secrets (`RELEASE_KEYSTORE_BASE64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`) and **fails naming only any missing secret key(s)** rather than silently producing unsigned release builds or exposing secret values.
+   - Decodes the PKCS12/JKS keystore into `$RUNNER_TEMP/max-release.p12`, verifies file existence and readability, and validates the configured alias (`max-release`) via `keytool -storepass:env` without printing credentials in logs.
    - Builds `:app:assembleRelease` and `:app:bundleRelease`.
    - Scans every `.dex` file inside both `app-release.apk` and `app-release.aab` to confirm `PlayIntegrityAppCheckProviderFactory` is present and no debug App Check symbols exist.
    - Verifies `app-release.aab` with `jarsigner -verify` (explicitly rejecting unsigned bundles) + `keytool -printcert -jarfile`, and `app-release.apk` with `apksigner verify --print-certs`.
    - Deletes the temporary keystore (`if: always()`) and uploads **`MAX-release-apk-signed`** (`app-release.apk`) and **`MAX-release-aab-signed`** (`app-release.aab`) as separate artifacts.
 
-*(To build and sign locally instead of CI, export `RELEASE_KEYSTORE_PATH`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` and run `./gradlew :app:bundleRelease` — Gradle will output the signed AAB at `app/build/outputs/bundle/release/app-release.aab`.)*
+*(To build and sign locally instead of CI, export `RELEASE_KEYSTORE_PATH`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` and run `./gradlew :app:bundleRelease` — Gradle auto-detects PKCS12/JKS and outputs the signed AAB at `app/build/outputs/bundle/release/app-release.aab`.)*
 
 ---
 
