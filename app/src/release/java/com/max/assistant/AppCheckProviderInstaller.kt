@@ -17,6 +17,10 @@ internal fun installAppCheckProvider(context: Context, intent: Intent?): Boolean
     appCheck.installAppCheckProviderFactory(
         PlayIntegrityAppCheckProviderFactory.getInstance()
     )
-    Log.i(TAG, "PlayIntegrityAppCheckProviderFactory installed for release build (${context.packageName}).")
+    val installSource = detectAppInstallSource(context)
+    Log.i(
+        TAG,
+        "PlayIntegrityAppCheckProviderFactory installed for release build (${context.packageName}, installSource=$installSource)."
+    )
     return true
 }

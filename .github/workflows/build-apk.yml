@@ -712,7 +712,7 @@ jobs:
 
           TAG_NAME="v${VERSION_NAME}-build.${GITHUB_RUN_NUMBER}"
           TITLE="MAX AI v${VERSION_NAME} (Build ${VERSION_CODE} #${GITHUB_RUN_NUMBER})"
-          NOTES="Automated verified build for com.aistudio.maxassistant.kxmpzq (Firebase max-ai-ff190). Passed Android 15 (API 35) & Android 16 (API 36) Gradle compatibility checks, unit tests, Release App Check Play Integrity verification, and APK/AAB signature verification."
+          NOTES="Automated verified build for com.aistudio.maxassistant.kxmpzq (Firebase max-ai-ff190). Passed Android 15 (API 35) & Android 16 (API 36) Gradle compatibility checks, unit tests, Release App Check Play Integrity verification, and APK/AAB signature verification. Note: Release builds enforce Firebase App Check with Google Play Integrity — deploy the signed AAB via Google Play Console (e.g. Internal Testing) with Play Integrity API linked to Cloud project 828011938720 and Play App Signing SHA-256 registered in Firebase; direct GitHub APK sideloading does not pass Play Store recognition."
 
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" dist/* --clobber

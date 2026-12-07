@@ -209,9 +209,15 @@ class GeminiBrain(
                             .distinct()
                             .filter { it.isNotBlank() && it != modelName }
                         if (alternateModels.isEmpty() || !shouldFallbackToAlternateModel(primaryOutcome.kind)) {
+                            val installSource = context?.let(::detectAppInstallSource) ?: AppInstallSource.UNKNOWN
                             return@withTimeout Result.Error(
                                 primaryOutcome.kind,
-                                formatErrorMessage(primaryOutcome.kind, isHindi, primaryOutcome.detail)
+                                formatErrorMessage(
+                                    primaryOutcome.kind,
+                                    isHindi,
+                                    primaryOutcome.detail,
+                                    installSource = installSource
+                                )
                             )
                         }
 
@@ -262,12 +268,14 @@ class GeminiBrain(
                             }
                         }
 
+                        val installSource = context?.let(::detectAppInstallSource) ?: AppInstallSource.UNKNOWN
                         Result.Error(
                             lastFailure.kind,
                             formatErrorMessage(
                                 lastFailure.kind,
                                 isHindi,
-                                lastFailure.detail
+                                lastFailure.detail,
+                                installSource = installSource
                             )
                         )
                     }
@@ -357,7 +365,11 @@ class GeminiBrain(
                     }
                 }
                 val err = lastFailure ?: AttemptOutcome.Failure(ErrorKind.UNKNOWN, "Empty response")
-                Result.Error(err.kind, formatErrorMessage(err.kind, isHindi, err.detail))
+                val installSource = context?.let(::detectAppInstallSource) ?: AppInstallSource.UNKNOWN
+                Result.Error(
+                    err.kind,
+                    formatErrorMessage(err.kind, isHindi, err.detail, installSource = installSource)
+                )
             }
         } catch (e: TimeoutCancellationException) {
             coroutineContext.ensureActive()
@@ -427,7 +439,11 @@ class GeminiBrain(
                     }
                 }
                 val err = lastFailure ?: AttemptOutcome.Failure(ErrorKind.UNKNOWN, "Request failed")
-                Result.Error(err.kind, formatErrorMessage(err.kind, isHindi, err.detail))
+                val installSource = context?.let(::detectAppInstallSource) ?: AppInstallSource.UNKNOWN
+                Result.Error(
+                    err.kind,
+                    formatErrorMessage(err.kind, isHindi, err.detail, installSource = installSource)
+                )
             }
         } catch (e: TimeoutCancellationException) {
             coroutineContext.ensureActive()
@@ -495,12 +511,13 @@ class GeminiBrain(
                             "Gemini ($targetModelId) failed [$lastKind] (attempt ${attempt + 1}/$maxAttempts): $lastDetail"
                         )
                         if (lastKind == ErrorKind.APP_CHECK) {
+                            val installSource = context?.let(::detectAppInstallSource) ?: AppInstallSource.UNKNOWN
                             Log.e(
                                 TAG,
                                 if (BuildConfig.DEBUG) {
-                                    "Firebase App Check rejected request (403). Verify active Debug App Check provider and registered debug token in Firebase Console."
+                                    "Firebase App Check rejected request ($lastKind, installSource=$installSource). Verify active Debug App Check provider and registered debug token in Firebase Console."
                                 } else {
-                                    "Firebase App Check rejected request (403). Verify Google Play Integrity configuration and Play App Signing SHA-256 in Firebase Console."
+                                    "Firebase App Check Play Integrity verification failed ($lastKind, installSource=$installSource, project=max-ai-ff190). For Play Store distribution verify Play Integrity API linkage and Play App Signing SHA-256; direct GitHub APK sideloading will not pass Play recognition."
                                 }
                             )
                         }
@@ -737,7 +754,10 @@ class GeminiBrain(
             raw.replace(Regex("AIza[0-9A-Za-z_\\-]{15,}"), "[REDACTED_API_KEY]")
                 .replace(Regex("eyJ[0-9A-Za-z_\\-]{10,}\\.[0-9A-Za-z_\\-]{10,}\\.[0-9A-Za-z_\\-]{10,}"), "[REDACTED_TOKEN]")
                 .replace(Regex("(?i)bearer\\s+[A-Za-z0-9._~+/=-]+"), "Bearer [REDACTED]")
-                .replace(Regex("(?i)(api_?key|x-goog-api-key|token|secret|authorization)\\s*[=:]\\s*[^\\s,;)}\"]+"), "$1=[REDACTED]")
+                .replace(
+                    Regex("(?i)(api_?key|x-goog-api-key|x-firebase-appcheck|integrity_?token|app_?check_?token|token|secret|authorization)\\s*[=:]\\s*[^\\s,;)}\"]+"),
+                    "$1=[REDACTED]"
+                )
 
         internal fun extractDiagnosticDetail(t: Throwable): String {
             val causes = generateSequence(t) { it.cause }.toList()
@@ -830,6 +850,10 @@ class GeminiBrain(
                     combinedText.contains("firebaseai") -> return ErrorKind.SERVICE_DISABLED
 
                 combinedText.contains("app check") || combinedText.contains("appcheck") ||
+                    combinedText.contains("playintegrity") || combinedText.contains("play integrity") ||
+                    combinedText.contains("standardintegrity") || combinedText.contains("integrityservice") ||
+                    combinedText.contains("integrity api") || combinedText.contains("app recognition") ||
+                    combinedText.contains("unrecognized_version") || combinedText.contains("device_integrity") ||
                     combinedText.contains("attestation") || combinedText.contains("401") ||
                     combinedText.contains("403") || combinedText.contains("unauthenticated") ||
                     combinedText.contains("permission_denied") || combinedText.contains("permission denied") ->
@@ -897,10 +921,14 @@ class GeminiBrain(
             kind: ErrorKind,
             isHindi: Boolean,
             detail: String? = null,
-            isDebugBuild: Boolean = BuildConfig.DEBUG
+            isDebugBuild: Boolean = BuildConfig.DEBUG,
+            installSource: AppInstallSource = AppInstallSource.UNKNOWN
         ): String {
-            val cleanDetail = detail?.trim()?.takeIf { it.isNotEmpty() }
+            val cleanDetail = detail?.let(::redactSensitiveInfo)?.trim()?.takeIf { it.isNotEmpty() }
+            val safeReleaseDetail = cleanDetail
+                ?.replace(Regex("(?i)\\bdebug\\b"), "dev")
             val suffix = if (cleanDetail != null) " ($cleanDetail)" else ""
+            val releaseSuffix = if (safeReleaseDetail != null) " ($safeReleaseDetail)" else ""
             return when (kind) {
                 ErrorKind.SERVER_BUSY -> if (isHindi) {
                     "अभी Gemini सर्वर पर बहुत ट्रैफ़िक (high demand) है। कृपया थोड़ी देर बाद दोबारा कोशिश करें$suffix।"
@@ -924,10 +952,36 @@ class GeminiBrain(
                         "App security verification failed in developer debug mode. Check Logcat for App Check status$suffix."
                     }
                 } else {
-                    if (isHindi) {
-                        "ऐप सुरक्षा सत्यापन (Play Integrity) पूरा नहीं हो सका। कृपया सुनिश्चित करें कि MAX Google Play Store से इंस्टॉल है और दोबारा कोशिश करें।"
-                    } else {
-                        "App security verification (Play Integrity) failed. Please make sure MAX is installed from Google Play and try again."
+                    val lowerDetail = safeReleaseDetail?.lowercase().orEmpty()
+                    val isPlayServiceBindFailure = lowerDetail.contains("cannot bind") ||
+                        lowerDetail.contains("play store") ||
+                        lowerDetail.contains("not installed") ||
+                        lowerDetail.contains("integrity api error (-9)") ||
+                        lowerDetail.contains("integrity api error (-2)")
+                    when (installSource) {
+                        AppInstallSource.SIDELOADED_OR_OTHER -> if (isHindi) {
+                            "ऐप सुरक्षा सत्यापन (Play Integrity) पूरा नहीं हो सका क्योंकि यह APK Google Play Store के बजाय बाहर (sideload / GitHub) से इंस्टॉल किया गया है। कृपया MAX को Google Play Store से इंस्टॉल करें$releaseSuffix।"
+                        } else {
+                            "App security verification (Play Integrity) failed because this build was sideloaded rather than installed from Google Play. Direct GitHub APK installs cannot pass Play Integrity recognition. Please install MAX from Google Play Store$releaseSuffix."
+                        }
+                        AppInstallSource.GOOGLE_PLAY -> if (isHindi) {
+                            "Google Play Store से इंस्टॉल होने के बावजूद Play Integrity सुरक्षा सत्यापन असफल रहा। कृपया Play Console में Play Integrity API लिंक, Firebase Console में Play App Signing SHA-256, डिवाइस सर्टिफिकेशन और Google Play Services जांचें$releaseSuffix।"
+                        } else {
+                            "App security verification (Play Integrity) failed even though MAX was installed from Google Play. Verify Play Integrity API linkage in Play Console, Play App Signing SHA-256 in Firebase Console, device integrity, and Play Services$releaseSuffix."
+                        }
+                        AppInstallSource.UNKNOWN -> if (isPlayServiceBindFailure) {
+                            if (isHindi) {
+                                "Play Integrity सत्यापन Google Play Store सेवा से जुड़ नहीं सका। कृपया सुनिश्चित करें कि MAX Google Play Store से इंस्टॉल है और Google Play Services अपडेट है$releaseSuffix।"
+                            } else {
+                                "App security verification (Play Integrity) could not connect to Google Play Store services. Please ensure MAX is installed from Google Play and Google Play Services is updated$releaseSuffix."
+                            }
+                        } else {
+                            if (isHindi) {
+                                "ऐप सुरक्षा सत्यापन (Play Integrity) पूरा नहीं हो सका। यदि APK GitHub या बाहर से इंस्टॉल किया गया है तो यह अमान्य होगा — कृपया MAX Google Play Store से इंस्टॉल करें और Play Console व Firebase में Play Integrity जांचें$releaseSuffix।"
+                            } else {
+                                "App security verification (Play Integrity) failed. If sideloaded from GitHub or outside Play Store, please install MAX from Google Play; otherwise verify Play Integrity API linkage and Play App Signing SHA-256 in Play Console and Firebase$releaseSuffix."
+                            }
+                        }
                     }
                 }
                 ErrorKind.SERVICE_DISABLED -> if (isHindi) {

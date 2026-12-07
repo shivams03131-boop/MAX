@@ -185,7 +185,12 @@ object ImageGenManager {
                 GeminiBrain.ErrorKind.QUOTA,
                 GeminiBrain.ErrorKind.SERVICE_DISABLED ->
                     "Image generation requires active Firebase Blaze billing & Gemini Image model quota on max-ai-ff190 ($detail)."
-                else -> GeminiBrain.formatErrorMessage(kind, isHindi, detail)
+                else -> GeminiBrain.formatErrorMessage(
+                    kind,
+                    isHindi,
+                    detail,
+                    installSource = detectAppInstallSource(ctx)
+                )
             }
             GenerationResult.Error(msg)
         }

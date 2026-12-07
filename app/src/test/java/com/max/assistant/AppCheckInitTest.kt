@@ -97,4 +97,19 @@ class AppCheckInitTest {
         }.getOrNull()
         assertNull(field)
     }
+
+    @Test
+    fun `detectAppInstallSource distinguishes Google Play sideload and unknown installers`() {
+        val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
+        val pkg = context.packageName
+
+        shadowPm.setInstallSourceInfo(pkg, null, null)
+        assertEquals(AppInstallSource.UNKNOWN, detectAppInstallSource(context))
+
+        shadowPm.setInstallSourceInfo(pkg, null, "com.google.android.packageinstaller")
+        assertEquals(AppInstallSource.SIDELOADED_OR_OTHER, detectAppInstallSource(context))
+
+        shadowPm.setInstallSourceInfo(pkg, "com.android.vending", "com.android.vending")
+        assertEquals(AppInstallSource.GOOGLE_PLAY, detectAppInstallSource(context))
+    }
 }
