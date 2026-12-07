@@ -552,25 +552,61 @@ jobs:
           AAB_PATH="app/build/outputs/bundle/release/app-release.aab"
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
 
-          AAPT2_BIN="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/36.0.0/aapt2"
-          "$AAPT2_BIN" dump badging "$APK_PATH" | grep -q "package: name='com.aistudio.maxassistant.kxmpzq'"
+          BADGING_LOG="$RUNNER_TEMP/apk-badging.log"
+          AAB_VERIFY_LOG="$RUNNER_TEMP/aab-jarsigner-verify.log"
+          AAB_CERT_LOG="$RUNNER_TEMP/aab-printcert.log"
+          APK_VERIFY_LOG="$RUNNER_TEMP/apk-apksigner-verify.log"
+          trap 'rm -f "$BADGING_LOG" "$AAB_VERIFY_LOG" "$AAB_CERT_LOG" "$APK_VERIFY_LOG"' EXIT
 
-          VERIFY_OUT="$(jarsigner -verify -verbose -certs "$AAB_PATH")"
-          echo "$VERIFY_OUT" | tail -n 10
-          if echo "$VERIFY_OUT" | grep -qi "jar is unsigned"; then
-            echo "::error::Release AAB is unsigned!"
+          AAPT2_BIN="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/36.0.0/aapt2"
+          if [ ! -x "$AAPT2_BIN" ]; then
+            AAPT2_BIN="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name aapt2 -type f | sort | tail -n 1)"
+          fi
+          "$AAPT2_BIN" dump badging "$APK_PATH" > "$BADGING_LOG"
+          if ! grep -q "package: name='com.aistudio.maxassistant.kxmpzq'" "$BADGING_LOG"; then
+            echo "::error::Release APK applicationId mismatch."
             exit 1
           fi
-          if ! echo "$VERIFY_OUT" | grep -qi "jar verified"; then
+
+          # Verify AAB without piping jarsigner or grep output (prevents SIGPIPE / Broken pipe on large verbose outputs)
+          set +e
+          jarsigner -verify -verbose -certs "$AAB_PATH" > "$AAB_VERIFY_LOG" 2>&1
+          JARSIGNER_EXIT=$?
+          set -e
+
+          if [ "$JARSIGNER_EXIT" -ne 0 ]; then
+            tail -n 30 "$AAB_VERIFY_LOG"
+            echo "::error::jarsigner verification failed for Release AAB (exit code $JARSIGNER_EXIT)."
+            exit 1
+          fi
+          if grep -qi "jar is unsigned" "$AAB_VERIFY_LOG"; then
+            tail -n 30 "$AAB_VERIFY_LOG"
+            echo "::error::Release AAB is unsigned."
+            exit 1
+          fi
+          if ! grep -qi "jar verified" "$AAB_VERIFY_LOG"; then
+            tail -n 30 "$AAB_VERIFY_LOG"
             echo "::error::Release AAB jarsigner verification did not report 'jar verified'."
             exit 1
           fi
+          if grep -q "is signed in JarFile but is not signed in JarInputStream" "$AAB_VERIFY_LOG"; then
+            echo "Note: jarsigner exited 0 and reported 'jar verified'. The JarFile/JarInputStream entry-order warning is expected for Android App Bundles packaged by AGP/bundletool where META-INF/ entries do not appear first in the ZIP stream, and does not indicate an invalid AAB signature."
+          fi
+          grep -E "^jar verified|- Signed by " "$AAB_VERIFY_LOG" || true
 
           EXPECTED_HEX="$(echo "$RELEASE_SIGNING_SHA256" | tr -d ':' | tr '[:lower:]' '[:upper:]')"
-          AAB_CERT_INFO="$(keytool -printcert -jarfile "$AAB_PATH")"
-          echo "$AAB_CERT_INFO" | grep -E "SHA1:|SHA256:"
-          AAB_SHA256_HEX="$(echo "$AAB_CERT_INFO" | grep -m1 "SHA256:" | sed -E 's/.*SHA256:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')"
-          if [ "$AAB_SHA256_HEX" != "$EXPECTED_HEX" ]; then
+          set +e
+          keytool -printcert -jarfile "$AAB_PATH" > "$AAB_CERT_LOG" 2>&1
+          KEYTOOL_CERT_EXIT=$?
+          set -e
+          if [ "$KEYTOOL_CERT_EXIT" -ne 0 ]; then
+            cat "$AAB_CERT_LOG"
+            echo "::error::Failed to inspect Release AAB signer certificate (exit code $KEYTOOL_CERT_EXIT)."
+            exit 1
+          fi
+          grep -E "Owner:|Issuer:|SHA1:|SHA256:" "$AAB_CERT_LOG" || true
+          AAB_SHA256_HEX="$(grep -m1 "SHA256:" "$AAB_CERT_LOG" | sed -E 's/.*SHA256:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')"
+          if [ -z "$AAB_SHA256_HEX" ] || [ "$AAB_SHA256_HEX" != "$EXPECTED_HEX" ]; then
             echo "::error::Release AAB signing SHA-256 does not match configured keystore identity."
             exit 1
           fi
@@ -579,14 +615,21 @@ jobs:
           if [ ! -x "$APKSIGNER_BIN" ]; then
             APKSIGNER_BIN="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner -type f | sort | tail -n 1)"
           fi
-          APK_VERIFY_OUT="$("$APKSIGNER_BIN" verify --verbose --print-certs "$APK_PATH")"
-          echo "$APK_VERIFY_OUT"
-          APK_SHA256_HEX="$(echo "$APK_VERIFY_OUT" | grep -m1 "certificate SHA-256 digest:" | sed -E 's/.*certificate SHA-256 digest:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')"
-          if [ "$APK_SHA256_HEX" != "$EXPECTED_HEX" ]; then
+          set +e
+          "$APKSIGNER_BIN" verify --verbose --print-certs "$APK_PATH" > "$APK_VERIFY_LOG" 2>&1
+          APKSIGNER_EXIT=$?
+          set -e
+          cat "$APK_VERIFY_LOG"
+          if [ "$APKSIGNER_EXIT" -ne 0 ]; then
+            echo "::error::apksigner verification failed for Release APK (exit code $APKSIGNER_EXIT)."
+            exit 1
+          fi
+          APK_SHA256_HEX="$(grep -m1 "certificate SHA-256 digest:" "$APK_VERIFY_LOG" | sed -E 's/.*certificate SHA-256 digest:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')"
+          if [ -z "$APK_SHA256_HEX" ] || [ "$APK_SHA256_HEX" != "$EXPECTED_HEX" ]; then
             echo "::error::Release APK signing SHA-256 does not match configured keystore identity."
             exit 1
           fi
-          echo "Verified both Release APK and Release AAB match signing identity SHA-256=$RELEASE_SIGNING_SHA256"
+          echo "Verified both Release APK (apksigner exit=$APKSIGNER_EXIT) and Release AAB (jarsigner exit=$JARSIGNER_EXIT) match signing identity SHA-256=$RELEASE_SIGNING_SHA256"
 
       - name: Clean up temporary Release keystore
         if: always()
