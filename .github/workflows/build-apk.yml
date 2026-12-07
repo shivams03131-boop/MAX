@@ -507,15 +507,37 @@ jobs:
       - name: Verify Release App Check Configuration (Play Integrity Only)
         run: |
           set -euo pipefail
-          DEPS_OUT="$(./gradlew :app:dependencies --configuration releaseRuntimeClasspath --no-daemon)"
-          if ! echo "$DEPS_OUT" | grep -q "com.google.firebase:firebase-appcheck-playintegrity"; then
-            echo "::error::Release runtime classpath is missing firebase-appcheck-playintegrity."
-            exit 1
-          fi
-          if echo "$DEPS_OUT" | grep -q "com.google.firebase:firebase-appcheck-debug"; then
-            echo "::error::Release runtime classpath must NOT include firebase-appcheck-debug."
-            exit 1
-          fi
+          DEPS_FILE="$RUNNER_TEMP/release-runtime-classpath.txt"
+          trap 'rm -f "$DEPS_FILE"' EXIT
+          ./gradlew :app:dependencies --configuration releaseRuntimeClasspath --no-daemon --max-workers=2 > "$DEPS_FILE"
+
+          python3 - "$DEPS_FILE" <<'PY'
+          import sys
+
+          deps_path = sys.argv[1]
+          lines = open(deps_path, "r", encoding="utf-8", errors="replace").read().splitlines()
+
+          play_resolved = [
+              ln for ln in lines
+              if "com.google.firebase:firebase-appcheck-playintegrity" in ln
+              and not ln.rstrip().endswith("(c)")
+          ]
+          debug_entries = [
+              ln for ln in lines
+              if "com.google.firebase:firebase-appcheck-debug" in ln
+          ]
+
+          if not play_resolved:
+              print("::error::Release runtime classpath is missing firebase-appcheck-playintegrity.")
+              sys.exit(1)
+          if debug_entries:
+              print("::error::Release runtime classpath must NOT include firebase-appcheck-debug.")
+              sys.exit(1)
+
+          print("Verified releaseRuntimeClasspath Play Integrity dependency:")
+          for ln in play_resolved:
+              print(" ", ln.strip())
+          PY
 
           python3 - <<'PY'
           import sys, zipfile
