@@ -5,5 +5,7 @@ on:
 
 jobs:
   run-build-apk:
+    permissions:
+      contents: write
     uses: ./.github/workflows/build-apk.yml
     secrets: inherit

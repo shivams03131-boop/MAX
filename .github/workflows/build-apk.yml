@@ -216,25 +216,108 @@ jobs:
           KEYSTORE_FILE="$RUNNER_TEMP/max-release.p12"
           export KEYSTORE_FILE
           STORE_TYPE="$(python3 - <<'PY'
-          import base64, os, sys
+          import base64, binascii, os, re, sys
 
-          raw = os.environ.get("RELEASE_KEYSTORE_BASE64", "").strip()
-          if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
-              raw = raw[1:-1]
-          cleaned = "".join(raw.split())
+          raw = os.environ.get("RELEASE_KEYSTORE_BASE64", "")
+          raw_len = len(raw)
+
+          # Strip invisible formatting characters (BOM, zero-width spaces, directional marks, NBSP)
+          for ch in ("\ufeff", "\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\u2060", "\u00ad", "\xa0"):
+              raw = raw.replace(ch, "")
+
+          # Convert escaped newline/tab literals (\n, \r, \t) sometimes introduced during copy-paste
+          raw = raw.replace("\\r", "").replace("\\n", "").replace("\\t", "").strip()
+
+          # Strip accidental env assignment or data URI prefix if pasted
+          if raw.startswith("export RELEASE_KEYSTORE_BASE64="):
+              raw = raw.split("=", 1)[1].strip()
+          elif raw.startswith("RELEASE_KEYSTORE_BASE64="):
+              raw = raw.split("=", 1)[1].strip()
+          if raw.lower().startswith("data:") and ";base64," in raw[:128].lower():
+              raw = raw.split(",", 1)[1].strip()
+
+          # Strip markdown fences or surrounding quotes/backticks
+          raw = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", raw)
+          raw = re.sub(r"\s*```$", "", raw).strip()
+          for q in ("'", '"', "`"):
+              raw = raw.replace(q, "")
+
+          # Strip PEM / certutil header & footer lines if present
+          had_pem_headers = "-----BEGIN " in raw or "-----END " in raw
+          lines = [
+              ln for ln in raw.splitlines()
+              if not ln.strip().startswith("-----BEGIN ") and not ln.strip().startswith("-----END ")
+          ]
+          cleaned = "".join("".join(lines).split())
+
           if not cleaned:
-              print("::error::RELEASE_KEYSTORE_BASE64 is empty after stripping whitespace.", file=sys.stderr)
+              print("::error::RELEASE_KEYSTORE_BASE64 is empty after stripping whitespace and wrappers.", file=sys.stderr)
               sys.exit(1)
-          rem = len(cleaned) % 4
-          if rem:
-              cleaned += "=" * (4 - rem)
-          try:
-              decoded = base64.b64decode(cleaned, validate=True)
-          except Exception:
-              print("::error::Failed to decode RELEASE_KEYSTORE_BASE64. Ensure it is valid Base64 of your PKCS12/JKS keystore.", file=sys.stderr)
+
+          had_url_safe = "-" in cleaned or "_" in cleaned
+          normalized = cleaned.replace("-", "+").replace("_", "/")
+
+          def try_decode(b64_text: str):
+              no_pad = b64_text.rstrip("=")
+              if not no_pad or "=" in no_pad:
+                  return None
+              if len(no_pad) % 4 == 1:
+                  return None
+              padded = no_pad + ("=" * ((4 - (len(no_pad) % 4)) % 4))
+              try:
+                  return base64.b64decode(padded, validate=True)
+              except (binascii.Error, ValueError):
+                  return None
+
+          decoded = try_decode(normalized)
+
+          if decoded is None:
+              non_b64_ascii = sum(
+                  1 for c in normalized
+                  if ord(c) < 128 and c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+              )
+              non_ascii = sum(1 for c in normalized if ord(c) >= 128)
+              print(
+                  "::error::Failed to decode RELEASE_KEYSTORE_BASE64. "
+                  f"Non-secret diagnostics: raw_chars={raw_len}, cleaned_chars={len(normalized)}, "
+                  f"mod4={len(normalized.rstrip('=')) % 4}, non_base64_ascii={non_b64_ascii}, "
+                  f"non_ascii={non_ascii}, pem_headers={had_pem_headers}, url_safe={had_url_safe}. "
+                  "Re-encode max-release.p12 cleanly as single-line Base64 (e.g. base64 -w 0 max-release.p12 or tr -d '\\r\\n' < github-keystore.base64) and update the GitHub Repository secret RELEASE_KEYSTORE_BASE64.",
+                  file=sys.stderr,
+              )
               sys.exit(1)
-          if len(decoded) < 32:
-              print("::error::Decoded release keystore is too small to be a valid PKCS12/JKS keystore.", file=sys.stderr)
+
+          def detect_keystore_type(data: bytes):
+              if len(data) < 32:
+                  return None
+              if data[:4] == b"\xfe\xed\xfe\xed":
+                  return "jks"
+              # PKCS12 (.p12/.pfx) binary files are ASN.1 BER/DER PFX sequences starting with tag 0x30
+              if data[0] == 0x30:
+                  return "pkcs12"
+              return None
+
+          store_type = detect_keystore_type(decoded)
+
+          # Support single unwrap only if user accidentally double-Base64 encoded their keystore file
+          if store_type is None and all(32 <= b < 127 or b in (9, 10, 13) for b in decoded[:64]):
+              try:
+                  inner_text = "".join(decoded.decode("ascii").split()).replace("-", "+").replace("_", "/")
+                  inner_decoded = try_decode(inner_text)
+                  if inner_decoded is not None:
+                      inner_type = detect_keystore_type(inner_decoded)
+                      if inner_type is not None:
+                          decoded = inner_decoded
+                          store_type = inner_type
+              except UnicodeDecodeError:
+                  pass
+
+          if store_type is None:
+              print(
+                  "::error::Decoded RELEASE_KEYSTORE_BASE64 is not a valid PKCS12 (.p12) or JKS keystore "
+                  f"(decoded_bytes={len(decoded)}). Ensure RELEASE_KEYSTORE_BASE64 contains the Base64 of your .p12/.jks keystore file, not a password, filename, or certificate.",
+                  file=sys.stderr,
+              )
               sys.exit(1)
 
           out_path = os.environ["KEYSTORE_FILE"]
@@ -242,7 +325,6 @@ jobs:
               f.write(decoded)
           os.chmod(out_path, 0o600)
 
-          store_type = "jks" if decoded[:4] == b"\xfe\xed\xfe\xed" else "pkcs12"
           print(store_type)
           PY
           )"
@@ -251,6 +333,20 @@ jobs:
             echo "::error::Decoded release keystore file is missing, unreadable, or empty."
             exit 1
           fi
+
+          # Validate keystore format, store password, and alias using keytool without exposing secrets in args/logs
+          KEYTOOL_STORE_PASS="$(printf '%s' "$RELEASE_STORE_PASSWORD" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          export KEYTOOL_STORE_PASS
+          if ! keytool -list -v \
+            -keystore "$KEYSTORE_FILE" \
+            -storetype "$STORE_TYPE" \
+            -alias "$CLEAN_ALIAS" \
+            -storepass:env KEYTOOL_STORE_PASS >/dev/null 2>&1; then
+            unset KEYTOOL_STORE_PASS
+            echo "::error::keytool validation failed for decoded $STORE_TYPE keystore and alias '$CLEAN_ALIAS'. Verify RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, and RELEASE_KEYSTORE_BASE64."
+            exit 1
+          fi
+          unset KEYTOOL_STORE_PASS
 
           # Read-only verification of store password, alias, key password, and public SHA-256 fingerprint
           # without ever modifying the keystore or printing any secret values.
@@ -316,7 +412,7 @@ jobs:
             exit 1
           fi
 
-          echo "Release keystore verified (storeType=$STORE_TYPE) SHA256=$KEYSTORE_SHA256"
+          echo "Release keystore verified with keytool (storeType=$STORE_TYPE) SHA256=$KEYSTORE_SHA256"
           echo "RELEASE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
           echo "RELEASE_STORE_TYPE=$STORE_TYPE" >> "$GITHUB_ENV"
           echo "RELEASE_SIGNING_SHA256=$KEYSTORE_SHA256" >> "$GITHUB_ENV"
