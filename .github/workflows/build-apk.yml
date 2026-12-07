@@ -140,12 +140,12 @@ jobs:
       - name: Verify Android 15 (API 35) Gradle compatibility
         run: |
           ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin :app:compileDebugJavaWithJavac :app:processDebugMainManifest :app:testDebugUnitTest \
-            -Pmax.compileSdk=35 --no-daemon --stacktrace
+            -Pmax.compileSdk=35 --no-daemon --max-workers=2 --stacktrace
 
       - name: Verify Android 16 (API 36) Gradle compatibility & run unit tests
         run: |
           ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin :app:compileDebugJavaWithJavac :app:processDebugMainManifest :app:testDebugUnitTest \
-            --no-daemon --stacktrace
+            --no-daemon --max-workers=2 --stacktrace
 
       - name: Upload Unit Test Reports on Failure
         if: failure()
@@ -160,7 +160,7 @@ jobs:
       - name: Build & Verify Debug APK
         run: |
           set -euo pipefail
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          ./gradlew :app:assembleDebug --no-daemon --max-workers=2 --stacktrace
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK_PATH"
           AAPT2_BIN="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/36.0.0/aapt2"
@@ -500,7 +500,7 @@ jobs:
         run: |
           set +x
           set -euo pipefail
-          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
+          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --max-workers=2 --stacktrace
           test -s app/build/outputs/apk/release/app-release.apk
           test -s app/build/outputs/bundle/release/app-release.aab
 
