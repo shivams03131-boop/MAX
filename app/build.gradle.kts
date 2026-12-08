@@ -142,6 +142,26 @@ android {
             isIncludeAndroidResources = true
             all { test ->
                 test.maxHeapSize = "1536m"
+                test.maxParallelForks = 1
+                val robolectricRepoId = (System.getProperty("robolectric.dependency.repo.id")
+                    ?: project.findProperty("robolectric.dependency.repo.id")?.toString())
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: "central"
+                val robolectricRepoUrl = (System.getProperty("robolectric.dependency.repo.url")
+                    ?: project.findProperty("robolectric.dependency.repo.url")?.toString())
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: "https://repo.maven.apache.org/maven2"
+                test.systemProperty("robolectric.dependency.repo.id", robolectricRepoId)
+                test.systemProperty("robolectric.dependency.repo.url", robolectricRepoUrl)
+                (System.getProperty("maven.repo.local")
+                    ?: project.findProperty("maven.repo.local")?.toString())
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { localRepo -> test.systemProperty("maven.repo.local", localRepo) }
+                test.systemProperty("sun.net.client.defaultConnectTimeout", "60000")
+                test.systemProperty("sun.net.client.defaultReadTimeout", "60000")
                 test.testLogging {
                     events("failed", "skipped")
                     exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
