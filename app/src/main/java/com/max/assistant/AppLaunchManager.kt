@@ -199,7 +199,8 @@ object AppLaunchManager {
         isHindi: Boolean = true
     ): UniversalAppLauncher.LaunchOutcome {
         if (!app.isEnabled) {
-            return UniversalAppLauncher.LaunchOutcome.Disabled(app.displayLabel)
+            Log.w(TAG, "Cannot launch ${app.packageName}: application or launcher component is disabled.")
+            return UniversalAppLauncher.LaunchOutcome.Disabled(app.displayLabel, app.packageName)
         }
 
         val pm = ctx.packageManager
@@ -253,9 +254,11 @@ object AppLaunchManager {
                 is BackgroundLaunchPolicy.LaunchEligibility.Allowed -> {
                     return if (startViaLauncherApps(ctx, app.packageName, app.activityName, app.userHandle)) {
                         UniversalAppLauncher.recordAppLaunch(app.packageName)
+                        Log.i(TAG, "Launched work/private profile app ${app.displayLabel} (${app.packageName})")
                         UniversalAppLauncher.LaunchOutcome.Launched(app.displayLabel, app.packageName)
                     } else {
-                        UniversalAppLauncher.LaunchOutcome.LaunchFailed(app.displayLabel)
+                        Log.w(TAG, "Failed launching secondary-profile app ${app.packageName}")
+                        UniversalAppLauncher.LaunchOutcome.LaunchFailed(app.displayLabel, app.packageName)
                     }
                 }
             }
@@ -267,8 +270,8 @@ object AppLaunchManager {
             isLauncherAppsActivityEnabled(ctx, app.packageName, app.activityName, Process.myUserHandle())
 
         if (resolvableLaunchIntent == null && !launcherAppsComponentReady) {
-            Log.w(TAG, "No resolvable launcher activity for ${app.packageName}")
-            return UniversalAppLauncher.LaunchOutcome.NoLauncherActivity(app.displayLabel)
+            Log.w(TAG, "No resolvable launcher activity for ${app.packageName} (hasLauncher=${app.hasLauncherActivity})")
+            return UniversalAppLauncher.LaunchOutcome.NoLauncherActivity(app.displayLabel, app.packageName)
         }
 
         val safeIntent = (resolvableLaunchIntent ?: Intent(Intent.ACTION_MAIN)
@@ -321,19 +324,21 @@ object AppLaunchManager {
                     return when (val exec = executeSingleActivityLaunch(ctx, app.displayLabel, app.packageName, safeIntent, isHindi)) {
                         SingleLaunchStatus.Success -> {
                             UniversalAppLauncher.recordAppLaunch(app.packageName)
+                            Log.i(TAG, "Launched ${app.displayLabel} (${app.packageName}) successfully.")
                             UniversalAppLauncher.LaunchOutcome.Launched(app.displayLabel, app.packageName)
                         }
                         is SingleLaunchStatus.BlockedByOs -> exec.asOutcome
-                        SingleLaunchStatus.Failed -> UniversalAppLauncher.LaunchOutcome.LaunchFailed(app.displayLabel)
+                        SingleLaunchStatus.Failed -> UniversalAppLauncher.LaunchOutcome.LaunchFailed(app.displayLabel, app.packageName)
                     }
                 }
                 if (app.hasLauncherActivity && app.activityName.isNotBlank() &&
                     startViaLauncherApps(ctx, app.packageName, app.activityName, Process.myUserHandle())
                 ) {
                     UniversalAppLauncher.recordAppLaunch(app.packageName)
+                    Log.i(TAG, "Launched ${app.displayLabel} (${app.packageName}) via LauncherApps.")
                     return UniversalAppLauncher.LaunchOutcome.Launched(app.displayLabel, app.packageName)
                 }
-                return UniversalAppLauncher.LaunchOutcome.LaunchFailed(app.displayLabel)
+                return UniversalAppLauncher.LaunchOutcome.LaunchFailed(app.displayLabel, app.packageName)
             }
         }
     }

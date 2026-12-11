@@ -1,6 +1,8 @@
 package com.max.assistant
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.webkit.WebView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -43,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,6 +57,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.max.assistant.ui.theme.MaxPrimary
 import com.max.assistant.ui.theme.MaxSecondary
 import com.max.assistant.ui.theme.MaxSurface
@@ -90,12 +96,18 @@ fun MemoryDashboardScreen(
     var newMemoryInput by remember { mutableStateOf("") }
     var newMemoryCat by remember { mutableStateOf(MaxMindStore.MemoryCategory.REMINDER) }
 
-    fun reloadAll() {
+    var showWebDashboard by remember { mutableStateOf(false) }
+    var webSyncRevision by remember { mutableIntStateOf(0) }
+
+    fun reloadAll(bumpWebRevision: Boolean = true) {
         profile = UserIdentityStore.loadProfile(ctx)
         people = UserIdentityStore.loadPeople(ctx)
         memories = MaxMindStore.loadMemories(ctx)
         chats = MaxMindStore.loadChats(ctx)
         hasContactsPerm = UserIdentityStore.hasContactsPermission(ctx)
+        if (bumpWebRevision) {
+            webSyncRevision++
+        }
         if (MaxController.isInitialized()) {
             MaxController.refreshUserIdentityState(ctx)
         }
@@ -121,6 +133,22 @@ fun MemoryDashboardScreen(
                 ctx.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(payload) } != null
             }.getOrDefault(false)
             feedbackMsg = if (ok) "Exported MAX Memory JSON cleanly." else "Failed to export Memory JSON."
+        }
+    }
+
+    val exportWebHtmlLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                val html = WebProfileSyncManager.buildWebDashboardHtml(ctx)
+                ctx.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(html) } != null
+            }.getOrDefault(false)
+            feedbackMsg = if (ok) {
+                "Exported interactive Web Dashboard HTML (max_web_dashboard.html)."
+            } else {
+                "Failed to export Web Dashboard HTML."
+            }
         }
     }
 
@@ -217,11 +245,104 @@ fun MemoryDashboardScreen(
                     }
                 }
                 Text("My Name: ${profile.fullName.ifBlank { "Not set" }}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "Assistant Name: ${profile.resolvedAssistantName()}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaxPrimary
+                )
                 Text("Preferred Name: ${profile.preferredName.ifBlank { "Not set" }}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                 Text("Nickname: ${profile.nickname.ifBlank { "Not set" }}", style = MaterialTheme.typography.bodySmall)
                 Text("Pronunciation: ${profile.pronunciation.ifBlank { "Default" }}", style = MaterialTheme.typography.bodySmall)
                 Text("Language: ${profile.languagePreference.labelEn}", style = MaterialTheme.typography.bodySmall, color = MaxSecondary)
                 Text("Address Style: ${profile.addressMode.labelEn}", style = MaterialTheme.typography.bodySmall, color = MaxSecondary)
+            }
+        }
+
+        // 1B. WEB PROFILE DASHBOARD & TWO-WAY SYNC
+        Surface(
+            color = MaxSurface,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().testTag("dashboard_section_web_sync")
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Filled.Sync, contentDescription = "Profile sync", tint = MaxPrimary, modifier = Modifier.size(18.dp))
+                    Text(
+                        "Web Profile Dashboard & Sync",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Text(
+                    "Edit My Name, Assistant Name (${profile.resolvedAssistantName()}), and Nickname from the interactive Web Dashboard — synced live with Android Settings & SharedPreferences.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaxSecondary
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { showWebDashboard = !showWebDashboard },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_open_web_sync_btn")
+                    ) {
+                        Text(if (showWebDashboard) "Hide Web Dashboard" else "Open Web Dashboard Sync", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { exportWebHtmlLauncher.launch("max_web_dashboard.html") },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_export_web_html_btn")
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = "Export Web Dashboard HTML", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Export HTML", maxLines = 1)
+                    }
+                }
+                if (showWebDashboard) {
+                    @SuppressLint("SetJavaScriptEnabled")
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(380.dp)
+                            .testTag("dashboard_web_sync_webview"),
+                        factory = { viewCtx ->
+                            WebView(viewCtx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = false
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                addJavascriptInterface(
+                                    WebProfileSyncManager.WebProfileBridge(viewCtx) { _, msg ->
+                                        reloadAll(bumpWebRevision = false)
+                                        feedbackMsg = msg
+                                    },
+                                    WebProfileSyncManager.BRIDGE_NAME
+                                )
+                                tag = webSyncRevision
+                                loadDataWithBaseURL(
+                                    "https://max-assistant.local/",
+                                    WebProfileSyncManager.buildWebDashboardHtml(viewCtx),
+                                    "text/html",
+                                    "UTF-8",
+                                    null
+                                )
+                            }
+                        },
+                        update = { webView ->
+                            if (webView.tag != webSyncRevision) {
+                                webView.tag = webSyncRevision
+                                webView.loadDataWithBaseURL(
+                                    "https://max-assistant.local/",
+                                    WebProfileSyncManager.buildWebDashboardHtml(webView.context),
+                                    "text/html",
+                                    "UTF-8",
+                                    null
+                                )
+                            }
+                        }
+                    )
+                }
             }
         }
 

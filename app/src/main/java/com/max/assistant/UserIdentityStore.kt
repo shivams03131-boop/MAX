@@ -31,17 +31,31 @@ object UserIdentityStore {
         NATURAL("Natural / Context-Aware", "प्राकृतिक (अवसर अनुसार)")
     }
 
+    const val DEFAULT_ASSISTANT_NAME = "MAX"
+    val ASSISTANT_NAME_PRESETS = listOf("MAX", "SONA", "JARVIS", "My Assistant")
+
+    fun sanitizeAssistantName(raw: String?): String =
+        raw.orEmpty()
+            .replace(Regex("[\\r\\n]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(32)
+            .ifBlank { DEFAULT_ASSISTANT_NAME }
+
     data class UserIdentityProfile(
         val fullName: String = "",
         val preferredName: String = "",
         val nickname: String = "",
         val pronunciation: String = "",
+        val assistantName: String = DEFAULT_ASSISTANT_NAME,
         val languagePreference: LanguagePreference = LanguagePreference.AUTO,
         val addressMode: AddressMode = AddressMode.PREFERRED_NAME,
         val confirmedName: Boolean = false,
         val savedNames: List<String> = emptyList(),
         val updatedAtMs: Long = 0L
     ) {
+        fun resolvedAssistantName(): String = sanitizeAssistantName(assistantName)
+
         fun hasAnyName(): Boolean =
             preferredName.isNotBlank() || fullName.isNotBlank() || nickname.isNotBlank()
 
@@ -61,6 +75,7 @@ object UserIdentityStore {
             val cleanPref = preferredName.trim().take(60)
             val cleanNick = nickname.trim().take(60)
             val cleanPron = pronunciation.trim().take(80)
+            val cleanAssistant = sanitizeAssistantName(assistantName)
             val distinctNames = buildList<String> {
                 listOf(cleanPref, cleanFull, cleanNick).plus(savedNames)
                     .map { it.trim() }
@@ -76,6 +91,7 @@ object UserIdentityStore {
                 preferredName = cleanPref,
                 nickname = cleanNick,
                 pronunciation = cleanPron,
+                assistantName = cleanAssistant,
                 savedNames = distinctNames
             )
         }
@@ -114,18 +130,26 @@ object UserIdentityStore {
 
     fun loadProfile(ctx: Context): UserIdentityProfile = synchronized(lock) {
         val file = File(ctx.filesDir, FILE_IDENTITY)
-        if (!file.isFile) return UserIdentityProfile()
+        if (!file.isFile) {
+            return MaxPreferenceStore(ctx).loadUserProfileSnapshot() ?: UserIdentityProfile()
+        }
         return try {
             val obj = JSONObject(file.readText())
             profileFromJson(obj)
         } catch (_: Exception) {
-            UserIdentityProfile()
+            MaxPreferenceStore(ctx).loadUserProfileSnapshot() ?: UserIdentityProfile()
         }
     }
 
     fun saveProfile(ctx: Context, rawProfile: UserIdentityProfile): SaveOutcome<UserIdentityProfile> {
         val clean = rawProfile.sanitized()
-        val combined = listOf(clean.fullName, clean.preferredName, clean.nickname, clean.pronunciation)
+        val combined = listOf(
+            clean.fullName,
+            clean.preferredName,
+            clean.nickname,
+            clean.pronunciation,
+            clean.assistantName
+        )
             .filter { it.isNotBlank() }
             .joinToString(" ")
         if (combined.isNotEmpty() && MaxMindStore.containsSensitiveSecret(combined)) {
@@ -147,6 +171,42 @@ object UserIdentityStore {
             writeProfileLocked(ctx, withStamp)
         }
         return SaveOutcome.Saved(withStamp)
+    }
+
+    fun setConfirmedAssistantName(
+        ctx: Context,
+        newAssistantName: String
+    ): SaveOutcome<UserIdentityProfile> {
+        val trimmed = newAssistantName.trim().take(32)
+        if (trimmed.isBlank()) {
+            return SaveOutcome.Invalid("Assistant name cannot be blank.")
+        }
+        if (MaxMindStore.containsSensitiveSecret(trimmed)) {
+            return SaveOutcome.BlockedSensitive(
+                "Security Guard blocked saving sensitive tokens or passwords as assistant name."
+            )
+        }
+        synchronized(lock) {
+            val current = loadProfile(ctx)
+            val updated = current.copy(
+                assistantName = sanitizeAssistantName(trimmed),
+                updatedAtMs = System.currentTimeMillis()
+            ).sanitized()
+            writeProfileLocked(ctx, updated)
+            return SaveOutcome.Saved(updated)
+        }
+    }
+
+    fun resetProfile(ctx: Context): UserIdentityProfile {
+        val defaults = UserIdentityProfile(
+            assistantName = DEFAULT_ASSISTANT_NAME,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        synchronized(lock) {
+            File(ctx.filesDir, FILE_IDENTITY).delete()
+            MaxPreferenceStore(ctx).clearUserProfileSnapshot()
+        }
+        return defaults
     }
 
     /**
@@ -363,6 +423,7 @@ object UserIdentityStore {
         synchronized(lock) {
             File(ctx.filesDir, FILE_IDENTITY).delete()
             File(ctx.filesDir, FILE_PEOPLE).delete()
+            MaxPreferenceStore(ctx).clearUserProfileSnapshot()
         }
         MaxMindStore.clearAll(ctx)
     }
@@ -376,9 +437,11 @@ object UserIdentityStore {
         val people = loadPeople(ctx)
         val lines = mutableListOf<String>()
 
-        if (profile.hasAnyName() || profile.languagePreference != LanguagePreference.AUTO) {
+        val hasCustomAssistant = !profile.resolvedAssistantName().equals(DEFAULT_ASSISTANT_NAME, ignoreCase = true)
+        if (profile.hasAnyName() || profile.languagePreference != LanguagePreference.AUTO || hasCustomAssistant) {
             val activeName = profile.activeDisplayName()
             val parts = buildList {
+                add("Assistant Name: ${profile.resolvedAssistantName()}")
                 if (activeName.isNotBlank()) add("Preferred way to address user: $activeName")
                 if (profile.fullName.isNotBlank() && !profile.fullName.equals(activeName, ignoreCase = true)) {
                     add("User Full Name: ${profile.fullName}")
@@ -440,6 +503,7 @@ object UserIdentityStore {
         .put("preferredName", profile.preferredName)
         .put("nickname", profile.nickname)
         .put("pronunciation", profile.pronunciation)
+        .put("assistantName", profile.resolvedAssistantName())
         .put("languagePreference", profile.languagePreference.name)
         .put("addressMode", profile.addressMode.name)
         .put("confirmedName", profile.confirmedName)
@@ -462,6 +526,7 @@ object UserIdentityStore {
             preferredName = obj.optString("preferredName", ""),
             nickname = obj.optString("nickname", ""),
             pronunciation = obj.optString("pronunciation", ""),
+            assistantName = obj.optString("assistantName", DEFAULT_ASSISTANT_NAME),
             languagePreference = lang,
             addressMode = addr,
             confirmedName = obj.optBoolean("confirmedName", false),
@@ -519,7 +584,7 @@ object UserIdentityStore {
         val idObj = root.optJSONObject("identityProfile") ?: root.optJSONObject("identity")
         if (idObj != null) {
             val candidate = profileFromJson(idObj)
-            val combined = "${candidate.fullName} ${candidate.preferredName} ${candidate.nickname} ${candidate.pronunciation}"
+            val combined = "${candidate.fullName} ${candidate.preferredName} ${candidate.nickname} ${candidate.pronunciation} ${candidate.assistantName}"
             if (MaxMindStore.containsSensitiveSecret(combined)) {
                 blockedCount++
             } else {
@@ -613,7 +678,9 @@ object UserIdentityStore {
     }
 
     private fun writeProfileLocked(ctx: Context, profile: UserIdentityProfile) {
-        File(ctx.filesDir, FILE_IDENTITY).writeText(profileToJson(profile).toString())
+        val clean = profile.sanitized()
+        File(ctx.filesDir, FILE_IDENTITY).writeText(profileToJson(clean).toString())
+        MaxPreferenceStore(ctx).saveUserProfileSnapshot(clean)
     }
 
     private fun writePeopleLocked(ctx: Context, list: List<PersonMemoryEntry>) {

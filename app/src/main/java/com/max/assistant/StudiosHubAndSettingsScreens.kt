@@ -212,6 +212,9 @@ fun SettingsScreen(
     onUpdateUserIdentity: (UserIdentityStore.UserIdentityProfile) -> UserIdentityStore.SaveOutcome<UserIdentityStore.UserIdentityProfile> = {
         UserIdentityStore.SaveOutcome.Saved(it)
     },
+    onResetUserIdentity: () -> UserIdentityStore.UserIdentityProfile = {
+        UserIdentityStore.UserIdentityProfile()
+    },
     onToggleLanguage: () -> Unit,
     onOpenPersonalityRgb: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
@@ -229,8 +232,15 @@ fun SettingsScreen(
     var preferredNameInput by remember(savedIdentity) { mutableStateOf(savedIdentity.preferredName) }
     var nicknameInput by remember(savedIdentity) { mutableStateOf(savedIdentity.nickname) }
     var pronunciationInput by remember(savedIdentity) { mutableStateOf(savedIdentity.pronunciation) }
+    var assistantNameInput by remember(savedIdentity) { mutableStateOf(savedIdentity.resolvedAssistantName()) }
     var langPrefInput by remember(savedIdentity) { mutableStateOf(savedIdentity.languagePreference) }
     var addressModeInput by remember(savedIdentity) { mutableStateOf(savedIdentity.addressMode) }
+    var isEditingProfile by remember(savedIdentity) {
+        mutableStateOf(
+            !savedIdentity.hasAnyName() &&
+                savedIdentity.resolvedAssistantName() == UserIdentityStore.DEFAULT_ASSISTANT_NAME
+        )
+    }
     var identityFeedback by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -249,100 +259,229 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth().testTag("settings_identity_card")
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("My Name & Personal Identity", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 val activeDisplay = savedIdentity.activeDisplayName()
-                Text(
-                    text = if (activeDisplay.isNotBlank()) "MAX currently addresses you as: $activeDisplay"
-                    else "Tell MAX your name so greetings and conversations feel personal.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaxSecondary
-                )
-                OutlinedTextField(
-                    value = fullNameInput,
-                    onValueChange = { fullNameInput = it },
-                    label = { Text("My Name (Full Name)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("identity_full_name_input")
-                )
-                OutlinedTextField(
-                    value = preferredNameInput,
-                    onValueChange = { preferredNameInput = it },
-                    label = { Text("Preferred Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("identity_preferred_name_input")
-                )
-                OutlinedTextField(
-                    value = nicknameInput,
-                    onValueChange = { nicknameInput = it },
-                    label = { Text("Nickname") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("identity_nickname_input")
-                )
-                OutlinedTextField(
-                    value = pronunciationInput,
-                    onValueChange = { pronunciationInput = it },
-                    label = { Text("Name Pronunciation (e.g. शिवम / Shi-vam)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("identity_pronunciation_input")
-                )
-                Text("Language Preference", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    UserIdentityStore.LanguagePreference.entries.forEach { lang ->
-                        FilterChip(
-                            selected = langPrefInput == lang,
-                            onClick = { langPrefInput = lang },
-                            label = { Text(lang.labelEn) },
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("identity_lang_${lang.name}")
+                val activeAiName = savedIdentity.resolvedAssistantName()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Personal Profile Settings",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (activeDisplay.isNotBlank()) {
+                                "AI: $activeAiName · Addressing you as: $activeDisplay"
+                            } else {
+                                "AI Name: $activeAiName · Set your name & customize your assistant"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaxSecondary
                         )
                     }
-                }
-                Text("How MAX should address me", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    UserIdentityStore.AddressMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = addressModeInput == mode,
-                            onClick = { addressModeInput = mode },
-                            label = { Text(mode.labelEn) },
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("identity_addr_${mode.name}")
-                        )
+                    if (!isEditingProfile) {
+                        OutlinedButton(
+                            onClick = { isEditingProfile = true },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("identity_edit_button")
+                        ) {
+                            Text("Edit")
+                        }
                     }
                 }
+
+                if (!isEditingProfile) {
+                    Surface(
+                        color = MaxSurfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("identity_saved_summary")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "My Name: ${savedIdentity.fullName.ifBlank { "Not set" }}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                "Assistant Name: $activeAiName",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaxPrimary
+                            )
+                            Text(
+                                "Nickname: ${savedIdentity.nickname.ifBlank { "Not set" }}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                "Language: ${savedIdentity.languagePreference.labelEn}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaxSecondary
+                            )
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = fullNameInput,
+                        onValueChange = { fullNameInput = it },
+                        label = { Text("My Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("identity_full_name_input")
+                    )
+                    OutlinedTextField(
+                        value = assistantNameInput,
+                        onValueChange = { assistantNameInput = it },
+                        label = { Text("Assistant Name (e.g. MAX, SONA, JARVIS)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("assistant_name_input")
+                    )
+                    Text(
+                        "Quick Assistant Names",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        UserIdentityStore.ASSISTANT_NAME_PRESETS.forEach { preset ->
+                            FilterChip(
+                                selected = assistantNameInput.trim().equals(preset, ignoreCase = true),
+                                onClick = { assistantNameInput = preset },
+                                label = { Text(preset) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("assistant_preset_$preset")
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = preferredNameInput,
+                        onValueChange = { preferredNameInput = it },
+                        label = { Text("Preferred Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("identity_preferred_name_input")
+                    )
+                    OutlinedTextField(
+                        value = nicknameInput,
+                        onValueChange = { nicknameInput = it },
+                        label = { Text("Nickname") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("identity_nickname_input")
+                    )
+                    OutlinedTextField(
+                        value = pronunciationInput,
+                        onValueChange = { pronunciationInput = it },
+                        label = { Text("Name Pronunciation (e.g. शिवम / Shi-vam)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("identity_pronunciation_input")
+                    )
+                    Text("Language Preference", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        UserIdentityStore.LanguagePreference.entries.forEach { lang ->
+                            FilterChip(
+                                selected = langPrefInput == lang,
+                                onClick = { langPrefInput = lang },
+                                label = { Text(lang.labelEn) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("identity_lang_${lang.name}")
+                            )
+                        }
+                    }
+                    Text("How $activeAiName should address me", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        UserIdentityStore.AddressMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = addressModeInput == mode,
+                                onClick = { addressModeInput = mode },
+                                label = { Text(mode.labelEn) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("identity_addr_${mode.name}")
+                            )
+                        }
+                    }
+                }
+
                 identityFeedback?.let { msg ->
                     Surface(color = MaxSurfaceVariant, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                         Text(msg, style = MaterialTheme.typography.bodySmall, color = MaxPrimary, modifier = Modifier.padding(8.dp))
                     }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            val nextProfile = savedIdentity.copy(
-                                fullName = fullNameInput,
-                                preferredName = preferredNameInput,
-                                nickname = nicknameInput,
-                                pronunciation = pronunciationInput,
-                                languagePreference = langPrefInput,
-                                addressMode = addressModeInput,
-                                confirmedName = preferredNameInput.isNotBlank() || fullNameInput.isNotBlank() || nicknameInput.isNotBlank()
-                            )
-                            when (val outcome = onUpdateUserIdentity(nextProfile)) {
-                                is UserIdentityStore.SaveOutcome.Saved ->
-                                    identityFeedback = "Saved identity (${outcome.data.activeDisplayName().ifBlank { "Updated" }})."
-                                is UserIdentityStore.SaveOutcome.BlockedSensitive ->
-                                    identityFeedback = outcome.reason
-                                is UserIdentityStore.SaveOutcome.Invalid ->
-                                    identityFeedback = outcome.reason
-                            }
-                        },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("identity_save_button")
-                    ) {
-                        Text("Save Identity")
+                if (isEditingProfile) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val nextProfile = savedIdentity.copy(
+                                    fullName = fullNameInput,
+                                    preferredName = preferredNameInput,
+                                    nickname = nicknameInput,
+                                    pronunciation = pronunciationInput,
+                                    assistantName = assistantNameInput.trim().ifBlank {
+                                        UserIdentityStore.DEFAULT_ASSISTANT_NAME
+                                    },
+                                    languagePreference = langPrefInput,
+                                    addressMode = addressModeInput,
+                                    confirmedName = preferredNameInput.isNotBlank() ||
+                                        fullNameInput.isNotBlank() ||
+                                        nicknameInput.isNotBlank()
+                                )
+                                when (val outcome = onUpdateUserIdentity(nextProfile)) {
+                                    is UserIdentityStore.SaveOutcome.Saved -> {
+                                        isEditingProfile = false
+                                        identityFeedback = "Profile saved (${outcome.data.resolvedAssistantName()} · ${outcome.data.activeDisplayName().ifBlank { "Ready" }})."
+                                    }
+                                    is UserIdentityStore.SaveOutcome.BlockedSensitive ->
+                                        identityFeedback = outcome.reason
+                                    is UserIdentityStore.SaveOutcome.Invalid ->
+                                        identityFeedback = outcome.reason
+                                }
+                            },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("identity_save_button")
+                        ) {
+                            Text("Save Profile")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val defaults = onResetUserIdentity()
+                                fullNameInput = defaults.fullName
+                                preferredNameInput = defaults.preferredName
+                                nicknameInput = defaults.nickname
+                                pronunciationInput = defaults.pronunciation
+                                assistantNameInput = defaults.resolvedAssistantName()
+                                langPrefInput = defaults.languagePreference
+                                addressModeInput = defaults.addressMode
+                                isEditingProfile = true
+                                identityFeedback = "Profile reset to default (${defaults.resolvedAssistantName()})."
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("identity_reset_button")
+                        ) {
+                            Text("Reset")
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onOpenMemoryDashboard,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_open_memory_dashboard")
-                    ) {
-                        Text("Memory Dashboard")
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val defaults = onResetUserIdentity()
+                                fullNameInput = defaults.fullName
+                                preferredNameInput = defaults.preferredName
+                                nicknameInput = defaults.nickname
+                                pronunciationInput = defaults.pronunciation
+                                assistantNameInput = defaults.resolvedAssistantName()
+                                langPrefInput = defaults.languagePreference
+                                addressModeInput = defaults.addressMode
+                                isEditingProfile = true
+                                identityFeedback = "Profile reset to default (${defaults.resolvedAssistantName()})."
+                            },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("identity_reset_button")
+                        ) {
+                            Text("Reset Profile")
+                        }
                     }
+                }
+                OutlinedButton(
+                    onClick = onOpenMemoryDashboard,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_open_memory_dashboard")
+                ) {
+                    Text("Memory & Web Sync Dashboard")
                 }
             }
         }

@@ -324,5 +324,118 @@ class UniversalAppLauncherTest {
         val settingsMatch = UniversalAppLauncher.matchApps("settings", hindiLocaleApps)
         assertTrue(settingsMatch is UniversalAppLauncher.MatchDecision.ExactOrBest)
         assertEquals("com.android.settings", (settingsMatch as UniversalAppLauncher.MatchDecision.ExactOrBest).app.packageName)
+
+        val calcHindiMatch = UniversalAppLauncher.matchApps("calculator", listOf(
+            UniversalAppLauncher.InstalledAppInfo("com.google.android.calculator", "CalcAct", "गणक")
+        ))
+        assertTrue(calcHindiMatch is UniversalAppLauncher.MatchDecision.ExactOrBest)
+        assertEquals("com.google.android.calculator", (calcHindiMatch as UniversalAppLauncher.MatchDecision.ExactOrBest).app.packageName)
+
+        val mapsHindiMatch = UniversalAppLauncher.matchApps("google maps", listOf(
+            UniversalAppLauncher.InstalledAppInfo("com.google.android.apps.maps", "MapsAct", "मानचित्र")
+        ))
+        assertTrue(mapsHindiMatch is UniversalAppLauncher.MatchDecision.ExactOrBest)
+        assertEquals("com.google.android.apps.maps", (mapsHindiMatch as UniversalAppLauncher.MatchDecision.ExactOrBest).app.packageName)
+    }
+
+    @Test
+    fun `canonical package probing, Unicode directional marks, and explicit package IDs resolve accurately`() {
+        val shadowPm = shadowOf(ctx.packageManager)
+
+        // Register WhatsApp ONLY on package-scoped MAIN/LAUNCHER query (simulating global list omission)
+        val waAppInfo = ApplicationInfo().apply {
+            packageName = "com.whatsapp"
+            name = "WhatsApp"
+            enabled = true
+        }
+        val waActInfo = ActivityInfo().apply {
+            packageName = "com.whatsapp"
+            name = "com.whatsapp.Main"
+            nonLocalizedLabel = "WhatsApp\u200E"
+            enabled = true
+            applicationInfo = waAppInfo
+        }
+        val waResolve = ResolveInfo().apply {
+            activityInfo = waActInfo
+            nonLocalizedLabel = "WhatsApp\u200E"
+        }
+        shadowPm.addResolveInfoForIntent(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage("com.whatsapp"),
+            waResolve
+        )
+
+        val discovered = UniversalAppLauncher.discoverLaunchableApps(ctx)
+        val waEntry = discovered.firstOrNull { it.packageName == "com.whatsapp" }
+        assertTrue("WhatsApp should be discovered via canonical package probing", waEntry != null)
+        assertEquals("WhatsApp", waEntry?.displayLabel)
+
+        val foreground = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java)
+            .create().start().resume()
+
+        // Explicit package-ID command works directly
+        val pkgOutcome = CommandRouter.handle(ctx, "Open com.whatsapp")
+        assertTrue("Expected Handled for Open com.whatsapp, got $pkgOutcome", pkgOutcome is CommandRouter.CommandOutcome.Handled)
+        assertEquals(HaruState.HAPPY, (pkgOutcome as CommandRouter.CommandOutcome.Handled).emotion)
+
+        foreground.pause().stop().destroy()
+
+        // Conversational prefix and Hinglish phrasing work
+        assertEquals("youtube", CommandRouter.extractAppToOpen("Can you open YouTube please"))
+        assertEquals("instagram", CommandRouter.extractAppToOpen("Instagram खोल दो."))
+        assertEquals("chrome", CommandRouter.extractAppToOpen("Chrome open karo."))
+        assertEquals("google maps", CommandRouter.extractAppToOpen("Google Maps खोलो."))
+        assertEquals("spotify", CommandRouter.extractPlayStoreInstallQuery("Install Spotify"))
+        assertEquals("telegram", CommandRouter.extractPlayStoreInstallQuery("Play Store में Telegram डाउनलोड करो"))
+    }
+
+    @Test
+    fun `Play Store fallback resolves only when market handler is installed and never fakes app installed`() {
+        // Without Play Store installed on device, buildPlayStoreFallbackIntent returns null
+        assertEquals(null, UniversalAppLauncher.buildPlayStoreFallbackIntent(ctx, "Spotify"))
+
+        val shadowPm = shadowOf(ctx.packageManager)
+        val vendingResolve = ResolveInfo().apply {
+            nonLocalizedLabel = "Play Store"
+            activityInfo = ActivityInfo().apply {
+                packageName = "com.android.vending"
+                name = "com.android.vending.AssetBrowserActivity"
+                enabled = true
+            }
+        }
+        shadowPm.addResolveInfoForIntent(
+            Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=com.spotify.music"))
+                .setPackage("com.android.vending"),
+            vendingResolve
+        )
+        shadowPm.addResolveInfoForIntent(
+            Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://search?q=UnknownAppX&c=apps"))
+                .setPackage("com.android.vending"),
+            vendingResolve
+        )
+
+        val knownStoreIntent = UniversalAppLauncher.buildPlayStoreFallbackIntent(ctx, "Spotify")
+        assertTrue(knownStoreIntent != null)
+        assertEquals("market://details?id=com.spotify.music", knownStoreIntent?.dataString)
+
+        val searchStoreIntent = UniversalAppLauncher.buildPlayStoreFallbackIntent(ctx, "UnknownAppX")
+        assertTrue(searchStoreIntent != null)
+        assertTrue(searchStoreIntent?.dataString?.contains("market://search") == true)
+
+        val foreground = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java)
+            .create().start().resume()
+
+        // Uninstalled app open command still reports NotInstalled and exposes fallback query instead of false success
+        val openMissing = CommandRouter.handle(ctx, "Open Spotify")
+        assertTrue(openMissing is CommandRouter.CommandOutcome.Handled)
+        val handledMissing = openMissing as CommandRouter.CommandOutcome.Handled
+        assertEquals(HaruState.SAD, handledMissing.emotion)
+        assertEquals("spotify", handledMissing.playStoreFallbackQuery)
+
+        // Explicit install command opens Play Store
+        val installOutcome = CommandRouter.handle(ctx, "Install Spotify")
+        assertTrue("Expected Handled for Install Spotify, got $installOutcome", installOutcome is CommandRouter.CommandOutcome.Handled)
+        assertEquals(HaruState.HAPPY, (installOutcome as CommandRouter.CommandOutcome.Handled).emotion)
+
+        foreground.pause().stop().destroy()
     }
 }

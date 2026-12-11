@@ -91,7 +91,9 @@ object MaxController {
         val pendingIdentityConfirmation: IdentityVoiceCommandParser.PendingIdentityConfirmation? = null,
         val activeIncomingCall: CallSessionManager.IncomingCallState? = null,
         val callScreeningRoleHeld: Boolean = false,
-        val readPhoneStateGranted: Boolean = false
+        val readPhoneStateGranted: Boolean = false,
+        val pendingPlayStoreFallbackQuery: String? = null,
+        val pendingDisabledAppPackage: String? = null
     )
 
     private val _uiState = MutableStateFlow(UiState())
@@ -511,29 +513,35 @@ object MaxController {
         identity: UserIdentityStore.UserIdentityProfile,
         isHindi: Boolean
     ): String {
+        val aiName = identity.resolvedAssistantName()
+        val hiAiName = if (aiName.equals(UserIdentityStore.DEFAULT_ASSISTANT_NAME, ignoreCase = true)) {
+            "मैक्स"
+        } else {
+            aiName
+        }
         val name = identity.activeDisplayName()
         if (name.isBlank()) {
-            return personalityMode.greetingLine(isHindi = isHindi)
+            return personalityMode.greetingLine(isHindi = isHindi, assistantName = aiName)
         }
         return when (identity.languagePreference) {
             UserIdentityStore.LanguagePreference.ENGLISH -> when (personalityMode) {
-                PersonalityMode.SWEET_AND_CARING -> "Hello $name! How can I help you today?"
-                PersonalityMode.CALM_AND_SUPPORTIVE -> "Hello $name. I'm right here whenever you're ready."
-                PersonalityMode.BEST_FRIEND -> "Hey $name! What's up? Tell me what we're doing today!"
+                PersonalityMode.SWEET_AND_CARING -> "Hello $name! I'm $aiName, how can I help you today?"
+                PersonalityMode.CALM_AND_SUPPORTIVE -> "Hello $name, I'm $aiName. I'm right here whenever you're ready."
+                PersonalityMode.BEST_FRIEND -> "Hey $name! I'm $aiName—what's up? Tell me what we're doing today!"
             }
             UserIdentityStore.LanguagePreference.HINGLISH,
             UserIdentityStore.LanguagePreference.HINDI,
             UserIdentityStore.LanguagePreference.AUTO -> if (isHindi) {
                 when (personalityMode) {
-                    PersonalityMode.SWEET_AND_CARING -> "Hello $name! बताओ, आज मैं तुम्हारी क्या मदद करूँ?"
-                    PersonalityMode.CALM_AND_SUPPORTIVE -> "नमस्ते $name। बताओ, आज किस काम में साथ दूँ?"
-                    PersonalityMode.BEST_FRIEND -> "अरे $name! क्या हाल है? बताओ आज क्या काम है!"
+                    PersonalityMode.SWEET_AND_CARING -> "Hello $name! मैं $hiAiName हूँ, आज मैं आपकी क्या मदद कर सकती हूँ?"
+                    PersonalityMode.CALM_AND_SUPPORTIVE -> "नमस्ते $name, मैं $hiAiName हूँ। बताइए, आज किस काम में सहायता करूँ?"
+                    PersonalityMode.BEST_FRIEND -> "अरे $name! मैं $hiAiName हूँ—क्या हाल है? बताओ आज क्या काम है!"
                 }
             } else {
                 when (personalityMode) {
-                    PersonalityMode.SWEET_AND_CARING -> "Hello $name! How can I help you today?"
-                    PersonalityMode.CALM_AND_SUPPORTIVE -> "Hello $name. I'm right here whenever you're ready."
-                    PersonalityMode.BEST_FRIEND -> "Hey $name! What's up? How can I help today?"
+                    PersonalityMode.SWEET_AND_CARING -> "Hello $name! I'm $aiName, how can I help you today?"
+                    PersonalityMode.CALM_AND_SUPPORTIVE -> "Hello $name, I'm $aiName. I'm right here whenever you're ready."
+                    PersonalityMode.BEST_FRIEND -> "Hey $name! I'm $aiName—what's up? How can I help today?"
                 }
             }
         }
@@ -882,6 +890,56 @@ object MaxController {
         )
     }
 
+    fun openPendingPlayStoreFallback() {
+        val query = _uiState.value.pendingPlayStoreFallbackQuery ?: return
+        _uiState.update { it.copy(pendingPlayStoreFallbackQuery = null) }
+        if (!ready) return
+        val isHindi = speech.isHindiSelected()
+        when (val res = PhoneActions.openPlayStoreForAppDetailed(app, query, isHindi)) {
+            PhoneActions.LaunchAttemptResult.Launched -> {
+                postSpeechEmotion = HaruState.HAPPY
+                say(
+                    if (isHindi) "Play Store पर $query खोल रही हूँ।"
+                    else "Opening $query on Play Store."
+                )
+            }
+            is PhoneActions.LaunchAttemptResult.BlockedInBackground -> {
+                postSpeechEmotion = HaruState.SAD
+                say(
+                    BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                        appLabel = res.label,
+                        notificationPosted = res.notificationPosted,
+                        isLockScreen = res.isLockScreen,
+                        isHindi = isHindi
+                    )
+                )
+            }
+            PhoneActions.LaunchAttemptResult.Failed -> {
+                postSpeechEmotion = HaruState.SAD
+                say(
+                    if (isHindi) "Play Store नहीं खुल पाया।"
+                    else "I couldn't open Google Play Store."
+                )
+            }
+        }
+    }
+
+    fun dismissPendingPlayStoreFallback() {
+        _uiState.update { it.copy(pendingPlayStoreFallbackQuery = null) }
+    }
+
+    fun openPendingDisabledAppSettings() {
+        val pkg = _uiState.value.pendingDisabledAppPackage ?: return
+        _uiState.update { it.copy(pendingDisabledAppPackage = null) }
+        if (!ready) return
+        val settingsIntent = UniversalAppLauncher.buildAppDetailsSettingsIntent(app, pkg) ?: return
+        AppLaunchManager.launchExternalIntent(app, "App Info", pkg, settingsIntent, speech.isHindiSelected())
+    }
+
+    fun dismissPendingDisabledAppSettings() {
+        _uiState.update { it.copy(pendingDisabledAppPackage = null) }
+    }
+
     fun openNotificationListenerSettings(ctx: Context) {
         _uiState.update { it.copy(needsNotificationAccess = false) }
         ctx.startActivity(
@@ -944,6 +1002,7 @@ object MaxController {
             IdentityVoiceCommandParser.PendingIdentityKind.CHANGE_PREFERRED_NAME -> {
                 when (val outcome = UserIdentityStore.setConfirmedPreferredName(app, pending.targetName)) {
                     is UserIdentityStore.SaveOutcome.Saved -> {
+                        if (ready) brain.clearModelCache()
                         _uiState.update { it.copy(userIdentity = outcome.data) }
                         if (pending.isHindi) {
                             "ठीक है! अब से मैं तुम्हें ${outcome.data.activeDisplayName()} कहकर बुलाऊँगी।"
@@ -958,11 +1017,28 @@ object MaxController {
             IdentityVoiceCommandParser.PendingIdentityKind.SET_NICKNAME -> {
                 when (val outcome = UserIdentityStore.setConfirmedNickname(app, pending.targetName)) {
                     is UserIdentityStore.SaveOutcome.Saved -> {
+                        if (ready) brain.clearModelCache()
                         _uiState.update { it.copy(userIdentity = outcome.data) }
                         if (pending.isHindi) {
                             "सेव कर लिया! तुम्हारा निकनेम ${outcome.data.nickname} याद रखूँगी।"
                         } else {
                             "Saved! I will remember your nickname ${outcome.data.nickname}."
+                        }
+                    }
+                    is UserIdentityStore.SaveOutcome.BlockedSensitive -> outcome.reason
+                    is UserIdentityStore.SaveOutcome.Invalid -> outcome.reason
+                }
+            }
+            IdentityVoiceCommandParser.PendingIdentityKind.SET_ASSISTANT_NAME -> {
+                when (val outcome = UserIdentityStore.setConfirmedAssistantName(app, pending.targetName)) {
+                    is UserIdentityStore.SaveOutcome.Saved -> {
+                        if (ready) brain.clearModelCache()
+                        _uiState.update { it.copy(userIdentity = outcome.data) }
+                        val savedAi = outcome.data.resolvedAssistantName()
+                        if (pending.isHindi) {
+                            "ठीक है! अब से मेरा नाम $savedAi है। बताइए, मैं आपकी क्या मदद कर सकती हूँ?"
+                        } else {
+                            "Got it! My name is now $savedAi. How can I help you today?"
                         }
                     }
                     is UserIdentityStore.SaveOutcome.BlockedSensitive -> outcome.reason
@@ -1236,9 +1312,10 @@ object MaxController {
 
     private fun handle(text: String) {
         var command = text.trim()
+        val currentAssistantName = _uiState.value.userIdentity.resolvedAssistantName()
 
-        // Priority 0: "Stop MAX" always halts background listening immediately, even when wake-word gated
-        if (CommandRouter.isStopVoiceCommand(command)) {
+        // Priority 0: "Stop MAX" / "Stop <AssistantName>" always halts background listening immediately
+        if (CommandRouter.isStopVoiceCommand(command, currentAssistantName)) {
             _uiState.update { it.copy(heard = text) }
             val outcome = CommandRouter.handle(app, command)
             if (outcome is CommandRouter.CommandOutcome.StopBackgroundListening) {
@@ -1271,7 +1348,7 @@ object MaxController {
         val activePendingCall = _uiState.value.pendingCall
         if (activePendingCall != null) {
             val lower = command.lowercase()
-            val strippedLower = CommandRouter.stripLeadingWakePhrase(lower)
+            val strippedLower = CommandRouter.stripLeadingWakePhrase(lower, currentAssistantName)
             val isConfirmation = isCallConfirmationResponse(lower)
             val isNewCallOrApp = !isConfirmation && (
                 CommandRouter.extractCallTarget(strippedLower) != null ||
@@ -1332,7 +1409,7 @@ object MaxController {
         val pendingContacts = _uiState.value.pendingContacts
         if (pendingContacts.isNotEmpty()) {
             val lower = command.lowercase()
-            val strippedLower = CommandRouter.stripLeadingWakePhrase(lower)
+            val strippedLower = CommandRouter.stripLeadingWakePhrase(lower, currentAssistantName)
             val newCallTarget = CommandRouter.extractCallTarget(strippedLower)
             if (!newCallTarget.isNullOrBlank()) {
                 _uiState.update { it.copy(pendingContacts = emptyList()) }
@@ -1439,8 +1516,8 @@ object MaxController {
         manual = false
         awaitingCommand = false
 
-        val canonicalCommand = CommandRouter.stripLeadingWakePhrase(command)
-        val normalized = normalizeForDedup(canonicalCommand)
+        val canonicalCommand = CommandRouter.stripLeadingWakePhrase(command, currentAssistantName)
+        val normalized = normalizeForDedup(canonicalCommand, currentAssistantName)
         val nowMs = System.currentTimeMillis()
         if (shouldSuppressDuplicate(normalized, nowMs)) {
             relisten()
@@ -1459,7 +1536,9 @@ object MaxController {
                 pendingAppChoices = emptyList(),
                 pendingContacts = emptyList(),
                 pendingContactsPermission = false,
-                pendingIdentityConfirmation = null
+                pendingIdentityConfirmation = null,
+                pendingPlayStoreFallbackQuery = null,
+                pendingDisabledAppPackage = null
             )
         }
 
@@ -1485,10 +1564,20 @@ object MaxController {
                 say(outcome.reply)
             }
             is CommandRouter.CommandOutcome.Handled -> {
-                VoiceGuardianStore.recordCommand(app, text, "Local Command", true)
+                VoiceGuardianStore.recordCommand(app, text, "Local Command", outcome.emotion != HaruState.SAD)
                 if (ready) refreshDeviceStates(app)
-                if (outcome.requestsContactsPermission) {
-                    _uiState.update { it.copy(pendingContactsPermission = true) }
+                val storeQuery = outcome.playStoreFallbackQuery?.takeIf {
+                    ready && UniversalAppLauncher.buildPlayStoreFallbackIntent(app, it) != null
+                }
+                val disabledPkg = outcome.disabledPackageName?.takeIf {
+                    ready && UniversalAppLauncher.buildAppDetailsSettingsIntent(app, it) != null
+                }
+                _uiState.update {
+                    it.copy(
+                        pendingContactsPermission = outcome.requestsContactsPermission || it.pendingContactsPermission,
+                        pendingPlayStoreFallbackQuery = storeQuery,
+                        pendingDisabledAppPackage = disabledPkg
+                    )
                 }
                 postSpeechEmotion = outcome.emotion
                 say(outcome.reply)
@@ -1740,7 +1829,8 @@ object MaxController {
     }
 
     internal fun detectWakeUtterance(raw: String): WakeMatch {
-        if (CommandRouter.isStopVoiceCommand(raw)) {
+        val activeAssistantName = _uiState.value.userIdentity.resolvedAssistantName()
+        if (CommandRouter.isStopVoiceCommand(raw, activeAssistantName)) {
             return WakeMatch(WakeAction.STOP_LISTENING)
         }
         val trimmed = raw.trim()
@@ -1757,13 +1847,26 @@ object MaxController {
                 WakeMatch(WakeAction.WAKE_WITH_COMMAND, remainder)
             }
         }
-        val matched = WAKE_GREET_WORD_REGEX.containsMatchIn(trimmed) ||
+        val hasCustomAssistant = !activeAssistantName.equals(UserIdentityStore.DEFAULT_ASSISTANT_NAME, ignoreCase = true)
+        val customAssistantMatched = if (hasCustomAssistant) {
+            val escaped = Regex.escape(activeAssistantName)
+            val customGreetRegex = Regex(
+                "(?:^|\\s)(?:hey|hello|hi|ok|okay|हे|हाय|हेलो|हैलो|ओके|सुनो|अरे)\\s+$escaped(?:\\s|[,.?!।]|$)",
+                RegexOption.IGNORE_CASE
+            )
+            val customStandaloneRegex = Regex("(?:^|\\s)$escaped(?:\\s|[,.?!।]|$)", RegexOption.IGNORE_CASE)
+            customGreetRegex.containsMatchIn(trimmed) || customStandaloneRegex.containsMatchIn(trimmed)
+        } else {
+            false
+        }
+        val matched = customAssistantMatched ||
+            WAKE_GREET_WORD_REGEX.containsMatchIn(trimmed) ||
             STANDALONE_MAX_PREFIX_REGEX.containsMatchIn(trimmed) ||
             STANDALONE_MAX_ANYWHERE_REGEX.containsMatchIn(trimmed)
         if (!matched) {
             return WakeMatch(WakeAction.NONE)
         }
-        val stripped = CommandRouter.stripLeadingWakePhrase(trimmed)
+        val stripped = CommandRouter.stripLeadingWakePhrase(trimmed, activeAssistantName)
         val bareAfterWake = stripped.lowercase().trim(' ', ',', '.', '!', '?', '।')
         val isGreetingOnly = bareAfterWake.isBlank() ||
             bareAfterWake in setOf("hey", "hello", "hi", "ok", "okay", "हे", "हाय", "हेलो", "हैलो", "ओके", "सुनो", "अरे")
@@ -1839,8 +1942,11 @@ object MaxController {
     private const val AWAITING_COMMAND_TIMEOUT_MS = 15_000L
     internal const val MAX_REAL_ERROR_RETRIES = 6
 
-    internal fun normalizeForDedup(text: String): String =
-        CommandRouter.stripLeadingWakePhrase(text)
+    internal fun normalizeForDedup(
+        text: String,
+        assistantName: String = _uiState.value.userIdentity.resolvedAssistantName()
+    ): String =
+        CommandRouter.stripLeadingWakePhrase(text, assistantName)
             .lowercase()
             .replace(Regex("\\s+"), " ")
             .trim(' ', '.', ',', '?', '!', '।')
@@ -1892,18 +1998,39 @@ object MaxController {
         val ctx = if (ready) app else return UserIdentityStore.SaveOutcome.Invalid("Controller not initialized")
         val outcome = UserIdentityStore.saveProfile(ctx, profile)
         if (outcome is UserIdentityStore.SaveOutcome.Saved) {
+            brain.clearModelCache()
             _uiState.update { it.copy(userIdentity = outcome.data) }
         }
         return outcome
     }
 
+    fun resetUserIdentityProfile(): UserIdentityStore.UserIdentityProfile {
+        val defaults = if (ready) {
+            brain.clearModelCache()
+            UserIdentityStore.resetProfile(app)
+        } else {
+            UserIdentityStore.UserIdentityProfile()
+        }
+        _uiState.update {
+            it.copy(
+                userIdentity = defaults,
+                pendingIdentityConfirmation = null
+            )
+        }
+        return defaults
+    }
+
     fun refreshUserIdentityState(ctx: Context = if (ready) app else throw IllegalStateException()) {
+        if (ready) brain.clearModelCache()
         _uiState.update { it.copy(userIdentity = UserIdentityStore.loadProfile(ctx)) }
     }
 
     fun clearAllUserMemory(ctx: Context = if (ready) app else throw IllegalStateException()) {
         UserIdentityStore.clearAllMemory(ctx)
-        if (ready) brain.clearHistory()
+        if (ready) {
+            brain.clearHistory()
+            brain.clearModelCache()
+        }
         _uiState.update {
             it.copy(
                 userIdentity = UserIdentityStore.UserIdentityProfile(),
@@ -1915,6 +2042,7 @@ object MaxController {
     fun reloadPersistedPreferences(ctx: Context) {
         val store = MaxPreferenceStore(ctx)
         prefStore = store
+        if (ready) brain.clearModelCache()
         _uiState.update {
             it.copy(
                 personalityMode = store.loadPersonalityMode(),

@@ -16,7 +16,9 @@ object CommandRouter {
         data class Handled(
             val reply: String,
             val emotion: HaruState = HaruState.HAPPY,
-            val requestsContactsPermission: Boolean = false
+            val requestsContactsPermission: Boolean = false,
+            val playStoreFallbackQuery: String? = null,
+            val disabledPackageName: String? = null
         ) : CommandOutcome
 
         data class NeedsCallConfirmation(
@@ -76,27 +78,43 @@ object CommandRouter {
         data object NotACommand : CommandOutcome
     }
 
-    private val WAKE_PREFIX_REGEX = Regex(
-        "^(?:(?:hey|hi|hii|ok|okay|hello|हे|हाय|हेलो|हैलो|ओके|सुनो|अरे)\\s+)?(?:max|मैक्स|मेक्स|मैक्क्स|macs|mex|macks)[,.:\\s।-]+",
-        RegexOption.IGNORE_CASE
-    )
-    private val WAKE_SUFFIX_REGEX = Regex(
-        "[,\\s]+(?:max|मैक्स|मेक्स|मैक्क्स|macs|mex|macks)\\s*([.?!।]*)$",
-        RegexOption.IGNORE_CASE
-    )
+    private const val DEFAULT_MAX_WAKE_PATTERN = "max|मैक्स|मेक्स|मैक्क्स|macs|mex|macks"
 
-    fun stripLeadingWakePhrase(raw: String): String {
-        val trimmed = raw.trim()
-        val withoutPrefix = WAKE_PREFIX_REGEX.replaceFirst(trimmed, "").trim()
-        return WAKE_SUFFIX_REGEX.replace(withoutPrefix, "$1").trim()
+    private fun buildAssistantNameAlternation(assistantName: String): String {
+        val clean = UserIdentityStore.sanitizeAssistantName(assistantName)
+        if (clean.equals(UserIdentityStore.DEFAULT_ASSISTANT_NAME, ignoreCase = true)) {
+            return DEFAULT_MAX_WAKE_PATTERN
+        }
+        return "${Regex.escape(clean)}|$DEFAULT_MAX_WAKE_PATTERN"
     }
 
-    fun isStopVoiceCommand(raw: String): Boolean {
+    fun stripLeadingWakePhrase(
+        raw: String,
+        assistantName: String = UserIdentityStore.DEFAULT_ASSISTANT_NAME
+    ): String {
+        val trimmed = raw.trim()
+        val alt = buildAssistantNameAlternation(assistantName)
+        val prefixRegex = Regex(
+            "^(?:(?:hey|hi|hii|ok|okay|hello|हे|हाय|हेलो|हैलो|ओके|सुनो|अरे)\\s+)?(?:$alt)[,.:\\s।-]+",
+            RegexOption.IGNORE_CASE
+        )
+        val suffixRegex = Regex(
+            "[,\\s]+(?:$alt)\\s*([.?!।]*)$",
+            RegexOption.IGNORE_CASE
+        )
+        val withoutPrefix = prefixRegex.replaceFirst(trimmed, "").trim()
+        return suffixRegex.replace(withoutPrefix, "$1").trim()
+    }
+
+    fun isStopVoiceCommand(
+        raw: String,
+        assistantName: String = UserIdentityStore.DEFAULT_ASSISTANT_NAME
+    ): Boolean {
         val norm = raw.trim().lowercase()
             .replace(Regex("[,?!।.]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-        return norm in setOf(
+        val staticMatches = setOf(
             "stop max",
             "max stop",
             "stop listening max",
@@ -110,6 +128,20 @@ object CommandRouter {
             "सुनना बंद कर दो",
             "लिसनिंग बंद करो"
         )
+        if (norm in staticMatches) return true
+        val customLower = UserIdentityStore.sanitizeAssistantName(assistantName).lowercase()
+        if (customLower != "max") {
+            return norm in setOf(
+                "stop $customLower",
+                "$customLower stop",
+                "stop listening $customLower",
+                "$customLower stop listening",
+                "स्टॉप $customLower",
+                "$customLower स्टॉप",
+                "$customLower सुनना बंद करो"
+            )
+        }
+        return false
     }
 
     fun handle(
@@ -118,9 +150,10 @@ object CommandRouter {
         nowTime: LocalTime = LocalTime.now(),
         nowDate: LocalDate = LocalDate.now()
     ): CommandOutcome {
+        val assistantName = UserIdentityStore.loadProfile(ctx).resolvedAssistantName()
         val rawLower = raw.trim().lowercase()
         val rawHi = raw.any { it in '\u0900'..'\u097F' } || isHinglish(rawLower)
-        if (isStopVoiceCommand(raw)) {
+        if (isStopVoiceCommand(raw, assistantName)) {
             val stopMsg = if (rawHi) {
                 "ठीक है, बैकग्राउंड लिसनिंग बंद कर रही हूँ।"
             } else {
@@ -129,7 +162,7 @@ object CommandRouter {
             return CommandOutcome.StopBackgroundListening(stopMsg)
         }
 
-        val command = stripLeadingWakePhrase(raw)
+        val command = stripLeadingWakePhrase(raw, assistantName)
         val t = command.trim().lowercase().trimEnd('.', '?', '!', '।')
             .replace(Regex("^(?:please|pls|plz|कृपया|ज़रा|जरा)\\s+"), "")
             .replace(Regex("\\s+(?:please|pls|plz|कृपया|ना)$"), "")
@@ -514,11 +547,23 @@ object CommandRouter {
         }
 
         // --- Direct System Intents (Camera, Settings, Contacts) ---
-        if (has("open camera", "कैमरा खोलो", "camera kholo", "camera open")) {
+        if (has(
+                "open camera", "launch camera", "start camera",
+                "कैमरा खोलो", "कैमरा खोल दो", "कैमरा ओपन करो",
+                "camera kholo", "camera khol do", "camera open", "camera open karo"
+            )
+        ) {
             return launchOutcomeToCommandOutcome(PhoneActions.openCameraDetailed(ctx, hi), hi, "Camera", "कैमरा खोल रही हूँ।", "Opening Camera.")
         }
 
-        if (has("open settings", "सेटिंग खोलो", "सेटिंग्स खोलो", "settings kholo", "setting kholo", "settings open")) {
+        if (has(
+                "open settings", "open setting", "launch settings", "start settings",
+                "सेटिंग खोलो", "सेटिंग्स खोलो", "सेटिंग खोल दो", "सेटिंग्स खोल दो", "सेटिंग ओपन करो",
+                "settings खोलो", "settings खोल दो", "setting खोलो",
+                "settings kholo", "setting kholo", "settings khol do",
+                "settings open", "settings open karo", "setting open karo", "settings open kardo"
+            )
+        ) {
             return when (val setRes = PhoneActions.openSettingsDetailed(ctx, hi)) {
                 PhoneActions.LaunchAttemptResult.Launched ->
                     CommandOutcome.Handled(msg("सेटिंग्स खोल रही हूँ।", "Opening Settings."), HaruState.HAPPY)
@@ -541,8 +586,70 @@ object CommandRouter {
             }
         }
 
-        if (has("open contacts", "कॉन्टैक्ट खोलो", "कॉन्टैक्ट्स खोलो", "contacts kholo", "contacts open")) {
+        if (has(
+                "open contacts", "launch contacts",
+                "कॉन्टैक्ट खोलो", "कॉन्टैक्ट्स खोलो", "कॉन्टैक्ट्स खोल दो",
+                "contacts kholo", "contacts open", "contacts open karo"
+            )
+        ) {
             return launchOutcomeToCommandOutcome(PhoneActions.openContactsDetailed(ctx, hi), hi, "Contacts", "कॉन्टैक्ट्स खोल रही हूँ।", "Opening Contacts.")
+        }
+
+        // --- Explicit Play Store Install / Download Request ---
+        val playStoreQuery = extractPlayStoreInstallQuery(t)
+        if (!playStoreQuery.isNullOrBlank()) {
+            // If already installed and launchable, open it directly; otherwise open Play Store only when appropriate
+            val installedCheck = UniversalAppLauncher.matchApps(
+                playStoreQuery,
+                UniversalAppLauncher.discoverLaunchableApps(ctx)
+            )
+            if (installedCheck is UniversalAppLauncher.MatchDecision.ExactOrBest && installedCheck.app.isEnabled) {
+                when (val directLaunch = UniversalAppLauncher.launchInstalledApp(ctx, installedCheck.app, hi)) {
+                    is UniversalAppLauncher.LaunchOutcome.Launched ->
+                        return CommandOutcome.Handled(
+                            msg("${directLaunch.appLabel} पहले से इंस्टॉल है — खोल रही हूँ।", "${directLaunch.appLabel} is already installed — opening it."),
+                            HaruState.HAPPY
+                        )
+                    is UniversalAppLauncher.LaunchOutcome.BlockedByBackgroundRestriction ->
+                        return CommandOutcome.BackgroundLaunchBlocked(
+                            appLabel = directLaunch.appLabel,
+                            packageName = directLaunch.packageName,
+                            notificationPosted = directLaunch.notificationPosted,
+                            isLockScreen = directLaunch.isLockScreen,
+                            reasonDetail = directLaunch.reasonDetail,
+                            reply = BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                                appLabel = directLaunch.appLabel,
+                                notificationPosted = directLaunch.notificationPosted,
+                                isLockScreen = directLaunch.isLockScreen,
+                                isHindi = hi
+                            )
+                        )
+                    else -> Unit
+                }
+            }
+            return when (val storeRes = PhoneActions.openPlayStoreForAppDetailed(ctx, playStoreQuery, hi)) {
+                PhoneActions.LaunchAttemptResult.Launched -> CommandOutcome.Handled(
+                    msg("Play Store पर \"$playStoreQuery\" खोल रही हूँ।", "Opening \"$playStoreQuery\" on Google Play Store."),
+                    HaruState.HAPPY
+                )
+                is PhoneActions.LaunchAttemptResult.BlockedInBackground -> CommandOutcome.BackgroundLaunchBlocked(
+                    appLabel = storeRes.label,
+                    packageName = "com.android.vending",
+                    notificationPosted = storeRes.notificationPosted,
+                    isLockScreen = storeRes.isLockScreen,
+                    reasonDetail = storeRes.reasonDetail,
+                    reply = BackgroundLaunchPolicy.formatBlockedLaunchMessage(
+                        appLabel = storeRes.label,
+                        notificationPosted = storeRes.notificationPosted,
+                        isLockScreen = storeRes.isLockScreen,
+                        isHindi = hi
+                    )
+                )
+                PhoneActions.LaunchAttemptResult.Failed -> CommandOutcome.Handled(
+                    msg("इस डिवाइस पर Play Store उपलब्ध नहीं मिला।", "Google Play Store is not available on this device."),
+                    HaruState.SAD
+                )
+            }
         }
 
         // --- Screen actions (need Accessibility) ---
@@ -607,11 +714,12 @@ object CommandRouter {
                 }
                 is UniversalAppLauncher.LaunchOutcome.Disabled -> {
                     return CommandOutcome.Handled(
-                        msg(
+                        reply = msg(
                             "यह ऐप (${launchOutcome.appLabel}) आपके फोन में बंद (disabled) है।",
                             "${launchOutcome.appLabel} is disabled on your phone."
                         ),
-                        HaruState.SAD
+                        emotion = HaruState.SAD,
+                        disabledPackageName = launchOutcome.packageName.takeIf { it.isNotBlank() }
                     )
                 }
                 is UniversalAppLauncher.LaunchOutcome.NoLauncherActivity -> {
@@ -637,11 +745,12 @@ object CommandRouter {
                         return CommandOutcome.NotACommand
                     }
                     return CommandOutcome.Handled(
-                        msg(
+                        reply = msg(
                             "यह ऐप आपके फोन में इंस्टॉल नहीं है।",
                             "$appName is not installed on your phone."
                         ),
-                        HaruState.SAD
+                        emotion = HaruState.SAD,
+                        playStoreFallbackQuery = appName
                     )
                 }
             }
@@ -818,14 +927,38 @@ object CommandRouter {
         return null
     }
 
-    internal fun extractAppToOpen(lower: String): String? {
-        val cleanedInput = lower.trim().trimEnd('.', '?', '!', '।', ',')
-            .replace(Regex("^(?:please|pls|plz|कृपया|ज़रा|जरा)\\s+"), "")
-            .replace(Regex("\\s+(?:please|pls|plz|कृपया|ना)$"), "")
+    internal fun extractPlayStoreInstallQuery(lower: String): String? {
+        val normalized = lower.trim().lowercase().trimEnd('.', '?', '!', '।', ',')
+            .replace(Regex("^(?:can you |could you |please |pls |plz |कृपया |ज़रा |जरा )+"), "")
             .trim()
         val patterns = listOf(
-            Regex("^(.+?)\\s+(?:खोलो|खोलें|खोलिए|खोलिये|खोल दो|खोल दे|खोल दीजिए|खोलना है|खोल|चलाओ|चलाएं|चला दो|चला दे|चला दीजिए|चालू करो|चालू कर दो|चालू कर|ओपन करो|ओपन करें|ओपन कर दो|ओपन करदे|ओपन कर|ओपन|स्टार्ट करो|स्टार्ट कर|स्टार्ट|लॉन्च करो|लॉन्च कर|kholo|khol do|khol de|kholiye|khol|chala do|chala de|chalao|chalu karo|chalu kardo|chalu kar|open karo|open kar do|open kardo|open kijiye|open kar|open करो|open कर दो|open कर|start karo|start kardo|start kar|start करो|launch karo|launch kar|launch करो|on karo|on kar)$"),
-            Regex("^(?:open karo|open kar do|open kardo|open kar|open kijiye|kholo|kholiye|khol do|khol de|chalu karo|chalu kar|chalao|chala do|launch karo|launch kar|start karo|start kar|open|launch|start|खोलो|खोलें|खोलिए|खोलिये|खोल दो|चलाओ|चलाएं|ओपन करो|ओपन|चालू करो|स्टार्ट करो|लॉन्च करो)\\s+(.+)$"),
+            Regex("^(?:install|download|get)\\s+(.+?)(?:\\s+(?:from|on|in)\\s+(?:google\\s+)?play\\s*store)?$"),
+            Regex("^(.+?)\\s+(?:install|download)\\s*(?:karo|kar do|kardo|kar|करो|कर दो|करें)$"),
+            Regex("^(?:इन्स्टॉल|इंस्टॉल|डाउनलोड)\\s+(?:करो|कर दो|करें)?\\s*(.+)$"),
+            Regex("^(?:search|find|open|install|download)\\s+(.+?)\\s+(?:on|in|from)\\s+(?:google\\s+)?play\\s*store$"),
+            Regex("^(?:play\\s*store|प्ले\\s*स्टोर)\\s+(?:पर|पे|में|से|par|pe|mein|me|se)\\s+(.+?)(?:\\s+(?:खोलो|खोजो|दिखाओ|डाउनलोड\\s*करो|डाउनलोड\\s*कर\\s*दो|डाउनलोड|इंस्टॉल\\s*करो|इंस्टॉल\\s*कर\\s*दो|इंस्टॉल|इन्स्टॉल\\s*करो|open|search|download|install))?$")
+        )
+        for (p in patterns) {
+            val rawMatch = p.find(normalized)?.groupValues?.getOrNull(1)?.trim()
+            if (!rawMatch.isNullOrBlank()) {
+                val stripped = UniversalAppLauncher.cleanSpokenAppName(rawMatch)
+                if (stripped.isNotBlank() && !UniversalAppLauncher.isLikelyNonAppSentence(stripped)) {
+                    return stripped
+                }
+            }
+        }
+        return null
+    }
+
+    internal fun extractAppToOpen(lower: String): String? {
+        val cleanedInput = lower.trim().lowercase().trimEnd('.', '?', '!', '।', ',')
+            .replace(Regex("^(?:can you|could you|would you|please|pls|plz|कृपया|ज़रा|जरा)\\s+"), "")
+            .replace(Regex("^(?:please|pls|plz|कृपया|ज़रा|जरा)\\s+"), "")
+            .replace(Regex("\\s+(?:for me|please|pls|plz|now|abhi|कृपया|ना|अभी)$"), "")
+            .trim()
+        val patterns = listOf(
+            Regex("^(.+?)\\s+(?:खोलो|खोलें|खोलिए|खोलिये|खोल दो|खोल दे|खोल दीजिए|खोल दीजिये|खोलना है|खोल|चलाओ|चलाएं|चला दो|चला दे|चला दीजिए|चालू करो|चालू कर दो|चालू कर|ओपन करो|ओपन करें|ओपन कर दो|ओपन करदे|ओपन कर|ओपन|ऑन करो|ऑन कर दो|ऑन कर|स्टार्ट करो|स्टार्ट कर दो|स्टार्ट कर|स्टार्ट|लॉन्च करो|लॉन्च कर दो|लॉन्च कर|kholo|khol do|khol de|kholiye|khol|chala do|chala de|chalao|chalu karo|chalu kardo|chalu kar do|chalu kar|open karo|open kar do|open kardo|open kijiye|open kar|open करो|open कर दो|open कर|start karo|start kardo|start kar do|start kar|start करो|launch karo|launch kardo|launch kar do|launch kar|launch करो|on karo|on kardo|on kar do|on kar)$"),
+            Regex("^(?:open karo|open kar do|open kardo|open kar|open kijiye|kholo|kholiye|khol do|khol de|chalu karo|chalu kar do|chalu kar|chalao|chala do|launch karo|launch kar do|launch kar|start karo|start kar do|start kar|open|launch|start|खोलो|खोलें|खोलिए|खोलिये|खोल दो|खोल दे|चलाओ|चलाएं|चला दो|ओपन करो|ओपन कर दो|ओपन कर|ओपन|चालू करो|चालू कर दो|स्टार्ट करो|लॉन्च करो)\\s+(.+)$"),
             Regex("^([\\p{L}\\p{N}&+'._-]+(?:\\s+[\\p{L}\\p{N}&+'._-]+){0,2})\\s+(?:open|launch|start)$")
         )
         for ((index, p) in patterns.withIndex()) {
@@ -869,7 +1002,7 @@ object CommandRouter {
     private fun isHinglish(lower: String): Boolean {
         val padded = " $lower "
         return listOf(
-            " kholo ", " khol ", " karo ", " kardo ", " kar ", " batao ", " mujhe ",
+            " kholo ", " khol ", " kholna ", " karo ", " kardo ", " kar ", " kijiye ", " batao ", " mujhe ",
             " lagao ", " chalu ", " band ", " sunao ", " padho ", " badhao ",
             " kam ", " roko ", " chalao ", " ko ", " par ", " likho ",
             " mera ", " meri ", " mere ", " naam ", " kya ", " hai ", " tumhe ",

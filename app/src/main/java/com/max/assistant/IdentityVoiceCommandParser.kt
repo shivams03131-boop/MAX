@@ -14,6 +14,7 @@ object IdentityVoiceCommandParser {
         SET_PREFERRED_NAME,
         CHANGE_PREFERRED_NAME,
         SET_NICKNAME,
+        SET_ASSISTANT_NAME,
         SAVE_PERSON_MEMORY
     }
 
@@ -58,6 +59,46 @@ object IdentityVoiceCommandParser {
             .replace(Regex("\\s+"), " ")
             .trim()
         if (norm.isBlank()) return ParseOutcome.NotIdentityCommand
+
+        // 0. Assistant identity query ("What is your name?", "Tumhara naam kya hai?", "Who are you?")
+        if (isAskAssistantNameQuery(norm)) {
+            val profile = UserIdentityStore.loadProfile(ctx)
+            val aiName = profile.resolvedAssistantName()
+            val userName = profile.activeDisplayName()
+            val reply = if (isHindi) {
+                if (userName.isNotBlank()) {
+                    "मेरा नाम $aiName है, $userName! मैं आपकी पर्सनल AI असिस्टेंट हूँ।"
+                } else {
+                    "मेरा नाम $aiName है! मैं आपकी पर्सनल AI असिस्टेंट हूँ।"
+                }
+            } else {
+                if (userName.isNotBlank()) {
+                    "My name is $aiName, $userName! I'm your personal AI assistant."
+                } else {
+                    "My name is $aiName! I'm your personal AI assistant."
+                }
+            }
+            return ParseOutcome.InstantReply(reply, HaruState.HAPPY)
+        }
+
+        // 0.5 Assistant Name customization command ("Call yourself SONA", "Apna naam SONA rakh lo")
+        extractAssistantNameCandidate(origNorm)?.let { newAiName ->
+            if (isValidExtractedName(newAiName)) {
+                val prompt = if (isHindi) {
+                    "क्या मैं अपना नाम बदलकर $newAiName रख लूँ?"
+                } else {
+                    "Should I change my assistant name to $newAiName?"
+                }
+                return ParseOutcome.NeedsConfirmation(
+                    PendingIdentityConfirmation(
+                        kind = PendingIdentityKind.SET_ASSISTANT_NAME,
+                        targetName = newAiName,
+                        prompt = prompt,
+                        isHindi = isHindi
+                    )
+                )
+            }
+        }
 
         // 1. User identity queries ("What is my name?", "Do you remember my name?", "Tum mujhe kya bulaate ho?")
         if (isAskMyNameQuery(norm)) {
@@ -260,6 +301,35 @@ object IdentityVoiceCommandParser {
         } else {
             "I have ${matches.size} people named $queryName saved: $listed."
         }
+    }
+
+    private fun isAskAssistantNameQuery(norm: String): Boolean {
+        val phrases = listOf(
+            "what is your name", "what's your name", "whats your name", "who are you",
+            "tell me your name", "what do i call you", "what should i call you",
+            "tumhara naam kya hai", "tumhara name kya hai", "aapka naam kya hai",
+            "aapka name kya hai", "tum kaun ho", "aap kaun ho", "apna naam batao",
+            "tumhara naam batao", "tumko kya bulau",
+            "तुम्हारा नाम क्या है", "तुम्हारा नाम क्या", "आपका नाम क्या है", "आपका नाम क्या",
+            "तुम कौन हो", "आप कौन हो", "अपना नाम बताओ", "तुम्हारा नाम बताओ",
+            "मैं तुम्हें किस नाम से बुलाऊँ", "मैं तुम्हें क्या बुलाऊँ"
+        )
+        return phrases.any { norm.contains(it) }
+    }
+
+    private fun extractAssistantNameCandidate(orig: String): String? {
+        val patterns = listOf(
+            Regex("^(?:change|update|set)\\s+your\\s+(?:assistant\\s+)?name\\s+(?:to|as)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:call\\s+yourself|your\\s+new\\s+name\\s+is|from\\s+now\\s+your\\s+name\\s+is|i\\s+will\\s+call\\s+you)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:तुम्हारा|आपका|अपना)\\s+नाम\\s+(?:बदलकर|चेंज\\s+करके)?\\s*(.+?)\\s+(?:रख\\s*दो|रख\\s*लो|रखना|कर\\s*दो|कर\\s*लो|है)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:मैं\\s+तुम्हें|तुम्हें)\\s+(.+?)\\s+(?:बुलाऊँगी|बुलाऊँगा|कहकर\\s+बुलाऊँगा|कहकर\\s+बुलाऊँगी|बुलाऊं)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:tumhara|aapka|apna)\\s+(?:assistant\\s+)?(?:naam|name)\\s+(?:badalkar|change\\s+karke)?\\s*(.+?)\\s+(?:rakh\\s*do|rakh\\s*lo|rakho|kar\\s*do|kardo)$", RegexOption.IGNORE_CASE)
+        )
+        for (p in patterns) {
+            val cand = p.find(orig)?.groupValues?.getOrNull(1)?.let(::cleanExtractedName)
+            if (!cand.isNullOrBlank()) return cand
+        }
+        return null
     }
 
     private fun isAskMyNameQuery(norm: String): Boolean {

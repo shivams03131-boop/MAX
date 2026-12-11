@@ -14,6 +14,7 @@ import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.telecom.TelecomManager
+import android.util.Log
 import android.view.KeyEvent
 
 /**
@@ -96,14 +97,30 @@ object PhoneActions {
     ): UniversalAppLauncher.LaunchOutcome =
         UniversalAppLauncher.resolveAndLaunch(ctx, spoken, isHindi)
 
+    private const val TAG = "PhoneActions"
+
     fun openCameraDetailed(ctx: Context, isHindi: Boolean = true): UniversalAppLauncher.LaunchOutcome {
+        val pm = ctx.packageManager
         val cameraIntent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-        if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, cameraIntent)) {
-            return when (val r = launchWithOutcome(ctx, "Camera", "camera", cameraIntent, isHindi)) {
-                LaunchAttemptResult.Launched -> UniversalAppLauncher.LaunchOutcome.Launched("Camera", "")
+        if (UniversalAppLauncher.isIntentResolvable(pm, cameraIntent)) {
+            val resolvedInfo = UniversalAppLauncher.resolveActivityCompat(pm, cameraIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            val resolvedPkg = resolvedInfo
+                ?.activityInfo?.packageName
+                ?.takeIf { it.isNotBlank() && it != "android" && it != "com.android.intentresolver" }
+                ?: "camera"
+            if (resolvedPkg != "camera") {
+                val resolvedAct = resolvedInfo?.activityInfo?.name?.takeIf { it.isNotBlank() }
+                if (resolvedAct != null) {
+                    cameraIntent.setClassName(resolvedPkg, resolvedAct)
+                } else {
+                    cameraIntent.setPackage(resolvedPkg)
+                }
+            }
+            return when (val r = launchWithOutcome(ctx, "Camera", resolvedPkg, cameraIntent, isHindi)) {
+                LaunchAttemptResult.Launched -> UniversalAppLauncher.LaunchOutcome.Launched("Camera", resolvedPkg)
                 is LaunchAttemptResult.BlockedInBackground -> UniversalAppLauncher.LaunchOutcome.BlockedByBackgroundRestriction(
                     appLabel = r.label,
-                    packageName = "camera",
+                    packageName = resolvedPkg,
                     notificationPosted = r.notificationPosted,
                     isLockScreen = r.isLockScreen,
                     reasonDetail = r.reasonDetail
@@ -118,9 +135,21 @@ object PhoneActions {
         openCameraDetailed(ctx) is UniversalAppLauncher.LaunchOutcome.Launched
 
     fun openSettingsDetailed(ctx: Context, isHindi: Boolean = true): LaunchAttemptResult {
+        val pm = ctx.packageManager
         val intent = Intent(Settings.ACTION_SETTINGS)
-        if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, intent)) {
-            val res = launchWithOutcome(ctx, "Settings", "com.android.settings", intent, isHindi)
+        if (UniversalAppLauncher.isIntentResolvable(pm, intent)) {
+            val resolvedInfo = UniversalAppLauncher.resolveActivityCompat(pm, intent, PackageManager.MATCH_DEFAULT_ONLY)
+            val resolvedPkg = resolvedInfo
+                ?.activityInfo?.packageName
+                ?.takeIf { it.isNotBlank() && it != "android" && it != "com.android.intentresolver" }
+                ?: "com.android.settings"
+            val resolvedAct = resolvedInfo?.activityInfo?.name?.takeIf { it.isNotBlank() }
+            if (resolvedAct != null && resolvedPkg != "android" && resolvedPkg != "com.android.intentresolver") {
+                intent.setClassName(resolvedPkg, resolvedAct)
+            } else {
+                intent.setPackage(resolvedPkg)
+            }
+            val res = launchWithOutcome(ctx, "Settings", resolvedPkg, intent, isHindi)
             if (res !is LaunchAttemptResult.Failed) return res
         }
         return when (val appOut = openAppDetailed(ctx, "settings", isHindi)) {
@@ -140,13 +169,27 @@ object PhoneActions {
         openSettingsDetailed(ctx) is LaunchAttemptResult.Launched
 
     fun openContactsDetailed(ctx: Context, isHindi: Boolean = true): UniversalAppLauncher.LaunchOutcome {
+        val pm = ctx.packageManager
         val contactsIntent = Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI)
-        if (UniversalAppLauncher.isIntentResolvable(ctx.packageManager, contactsIntent)) {
-            return when (val r = launchWithOutcome(ctx, "Contacts", "contacts", contactsIntent, isHindi)) {
-                LaunchAttemptResult.Launched -> UniversalAppLauncher.LaunchOutcome.Launched("Contacts", "")
+        if (UniversalAppLauncher.isIntentResolvable(pm, contactsIntent)) {
+            val resolvedInfo = UniversalAppLauncher.resolveActivityCompat(pm, contactsIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            val resolvedPkg = resolvedInfo
+                ?.activityInfo?.packageName
+                ?.takeIf { it.isNotBlank() && it != "android" && it != "com.android.intentresolver" }
+                ?: "contacts"
+            if (resolvedPkg != "contacts") {
+                val resolvedAct = resolvedInfo?.activityInfo?.name?.takeIf { it.isNotBlank() }
+                if (resolvedAct != null) {
+                    contactsIntent.setClassName(resolvedPkg, resolvedAct)
+                } else {
+                    contactsIntent.setPackage(resolvedPkg)
+                }
+            }
+            return when (val r = launchWithOutcome(ctx, "Contacts", resolvedPkg, contactsIntent, isHindi)) {
+                LaunchAttemptResult.Launched -> UniversalAppLauncher.LaunchOutcome.Launched("Contacts", resolvedPkg)
                 is LaunchAttemptResult.BlockedInBackground -> UniversalAppLauncher.LaunchOutcome.BlockedByBackgroundRestriction(
                     appLabel = r.label,
-                    packageName = "contacts",
+                    packageName = resolvedPkg,
                     notificationPosted = r.notificationPosted,
                     isLockScreen = r.isLockScreen,
                     reasonDetail = r.reasonDetail
@@ -159,6 +202,19 @@ object PhoneActions {
 
     fun openContacts(ctx: Context): Boolean =
         openContactsDetailed(ctx) is UniversalAppLauncher.LaunchOutcome.Launched
+
+    fun openPlayStoreForAppDetailed(
+        ctx: Context,
+        appQuery: String,
+        isHindi: Boolean = true
+    ): LaunchAttemptResult {
+        val intent = UniversalAppLauncher.buildPlayStoreFallbackIntent(ctx, appQuery)
+        if (intent == null) {
+            Log.w(TAG, "Play Store fallback unavailable on device for '$appQuery'")
+            return LaunchAttemptResult.Failed
+        }
+        return launchWithOutcome(ctx, "Play Store", "com.android.vending", intent, isHindi)
+    }
 
     fun setAlarmDetailed(
         ctx: Context,

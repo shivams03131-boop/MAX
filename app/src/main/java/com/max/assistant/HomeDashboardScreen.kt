@@ -737,6 +737,66 @@ private fun TranscriptAndControls(
             }
         }
 
+        state.pendingPlayStoreFallbackQuery?.let { storeQuery ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("play_store_fallback_card")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            text = stringResource(R.string.play_store_fallback_desc, storeQuery),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { MaxController.dismissPendingPlayStoreFallback() },
+                            modifier = Modifier.size(48.dp).testTag("dismiss_play_store_fallback_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.btn_cancel))
+                        }
+                    }
+                    Button(
+                        onClick = { MaxController.openPendingPlayStoreFallback() },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("open_play_store_fallback_button")
+                    ) {
+                        Text(stringResource(R.string.btn_open_play_store), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+
+        state.pendingDisabledAppPackage?.let {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("disabled_app_info_card")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            text = stringResource(R.string.disabled_app_info_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { MaxController.dismissPendingDisabledAppSettings() },
+                            modifier = Modifier.size(48.dp).testTag("dismiss_disabled_app_info_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.btn_cancel))
+                        }
+                    }
+                    Button(
+                        onClick = { MaxController.openPendingDisabledAppSettings() },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("open_disabled_app_info_button")
+                    ) {
+                        Text(stringResource(R.string.btn_open_app_info), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+
         state.pendingDeviceAction?.let { pendingDevice ->
             Surface(
                 color = MaterialTheme.colorScheme.secondaryContainer,

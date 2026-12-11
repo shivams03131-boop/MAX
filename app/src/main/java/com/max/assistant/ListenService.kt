@@ -118,6 +118,7 @@ class ListenService : Service() {
         MaxPreferenceStore(applicationContext).setBackgroundListeningEnabled(true)
         acquireWakeLock()
         ensureAppCheckConfigured(applicationContext)
+        AppLaunchManager.ensureInitialized(applicationContext)
         MaxController.init(applicationContext)
         MaxController.attachListenService(this)
         if (!alreadyActive || !MaxController.uiState.value.conversationOn) {

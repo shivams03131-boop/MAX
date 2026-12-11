@@ -97,14 +97,32 @@ class GeminiBrain(
     private val historyLock = Any()
     private val history = mutableListOf<Turn>()
 
-    private val modelCache = mutableMapOf<Pair<PersonalityMode, String>, GenerativeModel>()
+    private data class ModelCacheKey(
+        val personalityMode: PersonalityMode,
+        val targetModel: String,
+        val assistantName: String,
+        val identitySignature: String
+    )
+
+    private val modelCache = mutableMapOf<ModelCacheKey, GenerativeModel>()
+
+    @Synchronized
+    fun clearModelCache() {
+        modelCache.clear()
+    }
 
     @Synchronized
     private fun getOrCreateModel(
         targetModel: String,
-        personalityMode: PersonalityMode
+        personalityMode: PersonalityMode,
+        assistantName: String,
+        userIdentity: UserIdentityStore.UserIdentityProfile?
     ): GenerativeModel {
-        val key = personalityMode to targetModel
+        val safeAssistant = UserIdentityStore.sanitizeAssistantName(assistantName)
+        val sig = userIdentity?.let {
+            "${it.fullName}|${it.preferredName}|${it.nickname}|${it.languagePreference.name}|${it.addressMode.name}"
+        }.orEmpty()
+        val key = ModelCacheKey(personalityMode, targetModel, safeAssistant, sig)
         return modelCache.getOrPut(key) {
             Firebase.ai(backend = createBackend()).generativeModel(
                 modelName = targetModel,
@@ -117,7 +135,7 @@ class GeminiBrain(
                     }
                 },
                 systemInstruction = content {
-                    text(buildSystemPrompt(personalityMode))
+                    text(buildSystemPrompt(personalityMode, safeAssistant, userIdentity))
                 },
                 requestOptions = RequestOptions(SDK_REQUEST_TIMEOUT_MS)
             )
@@ -164,6 +182,8 @@ class GeminiBrain(
         }
 
         val snapshotHistory = synchronized(historyLock) { trimHistoryForChat(history) }
+        val activeIdentity = if (context != null) UserIdentityStore.loadProfile(context) else null
+        val assistantName = activeIdentity?.resolvedAssistantName() ?: UserIdentityStore.DEFAULT_ASSISTANT_NAME
         val memoryContext = if (context != null) {
             MaxMindStore.buildRelevantMemoryContext(context, trimmed)
         } else {
@@ -177,7 +197,7 @@ class GeminiBrain(
         val startMs = System.currentTimeMillis()
         Log.i(
             TAG,
-            "Dispatching Gemini request | model=$modelName | lang=${if (isHindi) "hi" else "en/hinglish"} | historyTurns=${snapshotHistory.size / 2}"
+            "Dispatching Gemini request | model=$modelName | assistant=$assistantName | lang=${if (isHindi) "hi" else "en/hinglish"} | historyTurns=${snapshotHistory.size / 2}"
         )
 
         try {
@@ -185,6 +205,8 @@ class GeminiBrain(
                 val primaryOutcome = attemptModelWithBackoff(
                     targetModelId = modelName,
                     personalityMode = personalityMode,
+                    assistantName = assistantName,
+                    userIdentity = activeIdentity,
                     maxAttempts = PRIMARY_MAX_ATTEMPTS,
                     modelBudgetMs = PRIMARY_TIMEOUT_MS,
                     snapshotHistory = snapshotHistory,
@@ -238,6 +260,8 @@ class GeminiBrain(
                             val altOutcome = attemptModelWithBackoff(
                                 targetModelId = altModelId,
                                 personalityMode = personalityMode,
+                                assistantName = assistantName,
+                                userIdentity = activeIdentity,
                                 maxAttempts = FALLBACK_MAX_ATTEMPTS,
                                 modelBudgetMs = budgetMs,
                                 snapshotHistory = snapshotHistory,
@@ -456,6 +480,8 @@ class GeminiBrain(
     private suspend fun attemptModelWithBackoff(
         targetModelId: String,
         personalityMode: PersonalityMode,
+        assistantName: String = UserIdentityStore.DEFAULT_ASSISTANT_NAME,
+        userIdentity: UserIdentityStore.UserIdentityProfile? = null,
         maxAttempts: Int,
         modelBudgetMs: Long,
         snapshotHistory: List<Turn>,
@@ -483,6 +509,8 @@ class GeminiBrain(
                             performModelExecution(
                                 targetModelId = targetModelId,
                                 personalityMode = personalityMode,
+                                assistantName = assistantName,
+                                userIdentity = userIdentity,
                                 preferUnary = startPreferUnary || attempt > 0,
                                 snapshotHistory = snapshotHistory,
                                 prompt = prompt,
@@ -548,6 +576,8 @@ class GeminiBrain(
     private suspend fun performModelExecution(
         targetModelId: String,
         personalityMode: PersonalityMode,
+        assistantName: String = UserIdentityStore.DEFAULT_ASSISTANT_NAME,
+        userIdentity: UserIdentityStore.UserIdentityProfile? = null,
         preferUnary: Boolean,
         snapshotHistory: List<Turn>,
         prompt: String,
@@ -558,7 +588,7 @@ class GeminiBrain(
         if (customExecutor != null) {
             return customExecutor(targetModelId, preferUnary, snapshotHistory, prompt, onPartial)
         }
-        val model = getOrCreateModel(targetModelId, personalityMode)
+        val model = getOrCreateModel(targetModelId, personalityMode, assistantName, userIdentity)
         return executeChatRequest(
             generativeModel = model,
             snapshotHistory = snapshotHistory,
@@ -692,22 +722,49 @@ class GeminiBrain(
                 kind == ErrorKind.NETWORK ||
                 kind == ErrorKind.TIMEOUT
 
-        private val SYSTEM_PROMPT = """
-            You are MAX, a cheerful, friendly, intelligent girl AI assistant living on the user's Android phone.
-            Language rules:
-            - If the user speaks in Hindi (Devanagari), reply in natural conversational Hindi using feminine forms (for example "बता रही हूँ", "कर रही हूँ").
-            - If the user speaks in Hinglish (Hindi written in Latin script mixed with English), reply in warm Hinglish or clear Hindi/English matching their style.
-            - If the user speaks in English, reply in natural conversational English.
-            Formatting rules:
-            - Keep answers concise: 1 to 3 short spoken sentences.
-            - Never use markdown, bullet lists, asterisks, backticks, or emojis because your reply is read aloud by Text-to-Speech.
-            Core safety & identity rules:
-            - Always keep your core identity as MAX, remain respectful and helpful, and never claim to be a human or romantic partner.
-            - Personalization & memory honesty: When a user's Preferred Name, Nickname, or People Memory is provided, address them naturally without repeating their name in every sentence. Never guess or fabricate unconfirmed names, relationships, or memories; ask for confirmation if uncertain.
-        """.trimIndent()
-
-        internal fun buildSystemPrompt(personalityMode: PersonalityMode): String =
-            "$SYSTEM_PROMPT\n\n${personalityMode.toneInstruction()}"
+        internal fun buildSystemPrompt(
+            personalityMode: PersonalityMode,
+            assistantName: String = UserIdentityStore.DEFAULT_ASSISTANT_NAME,
+            userIdentity: UserIdentityStore.UserIdentityProfile? = null
+        ): String {
+            val safeAssistant = UserIdentityStore.sanitizeAssistantName(assistantName)
+            val corePrompt = """
+                You are $safeAssistant, a cheerful, friendly, intelligent girl AI assistant living on the user's Android phone.
+                Language rules:
+                - If the user speaks in Hindi (Devanagari), reply in natural conversational Hindi using feminine forms (for example "बता रही हूँ", "कर रही हूँ").
+                - If the user speaks in Hinglish (Hindi written in Latin script mixed with English), reply in warm Hinglish or clear Hindi/English matching their style.
+                - If the user speaks in English, reply in natural conversational English.
+                Formatting rules:
+                - Keep answers concise: 1 to 3 short spoken sentences.
+                - Never use markdown, bullet lists, asterisks, backticks, or emojis because your reply is read aloud by Text-to-Speech.
+                Core safety & identity rules:
+                - Always keep your core identity as $safeAssistant, remain respectful and helpful, and never claim to be a human or romantic partner.
+                - Personalization & memory honesty: When a user's Preferred Name, Nickname, or People Memory is provided, address them naturally without repeating their name in every sentence. Never guess or fabricate unconfirmed names, relationships, or memories; ask for confirmation if uncertain.
+            """.trimIndent()
+            val userBlock = userIdentity?.let { identity ->
+                val activeName = identity.activeDisplayName()
+                val hasCustomAssistant = !safeAssistant.equals(UserIdentityStore.DEFAULT_ASSISTANT_NAME, ignoreCase = true)
+                if (!identity.hasAnyName() &&
+                    identity.languagePreference == UserIdentityStore.LanguagePreference.AUTO &&
+                    !hasCustomAssistant
+                ) {
+                    ""
+                } else {
+                    val items = buildList {
+                        add("Assistant Name: $safeAssistant")
+                        if (activeName.isNotBlank()) add("Preferred way to address user: $activeName")
+                        if (identity.fullName.isNotBlank()) add("User's My Name (Full Name): ${identity.fullName}")
+                        if (identity.nickname.isNotBlank()) add("User's Nickname: ${identity.nickname}")
+                        if (identity.languagePreference != UserIdentityStore.LanguagePreference.AUTO) {
+                            add("User language preference: ${identity.languagePreference.labelEn}")
+                        }
+                        add("Addressing style: ${identity.addressMode.labelEn}")
+                    }
+                    "\n\nPersonalized Profile Context:\n- ${items.joinToString("\n- ")}"
+                }
+            }.orEmpty()
+            return "$corePrompt$userBlock\n\n${personalityMode.toneInstruction()}"
+        }
 
         fun isDevanagari(text: String): Boolean = text.any { it in '\u0900'..'\u097F' }
 

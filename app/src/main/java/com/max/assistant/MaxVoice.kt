@@ -377,7 +377,8 @@ class MaxVoice(
                         " batao ", " mujhe ", " mera ", " meri ", " mere ", " aap ", " tum ",
                         " kya ", " kaise ", " theek ", " namaste ", " kripya ",
                         " chalu ", " lagao ", " suno ", " rahi ", " raha ",
-                        " naam ", " yaad ", " bulao ", " dost ", " behan "
+                        " naam ", " yaad ", " bulao ", " dost ", " behan ",
+                        " sakti ", " karti ", " aapki ", " tumhari ", " madad "
                     )
                     hinglishMarkers.any { lower.contains(it) }
                 }

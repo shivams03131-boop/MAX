@@ -7,6 +7,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.os.UserHandle
@@ -59,9 +60,9 @@ object UniversalAppLauncher {
             val reasonDetail: String
         ) : LaunchOutcome
         data class Ambiguous(val query: String, val choices: List<AppChoice>) : LaunchOutcome
-        data class Disabled(val appLabel: String) : LaunchOutcome
-        data class NoLauncherActivity(val appLabel: String) : LaunchOutcome
-        data class LaunchFailed(val appLabel: String) : LaunchOutcome
+        data class Disabled(val appLabel: String, val packageName: String = "") : LaunchOutcome
+        data class NoLauncherActivity(val appLabel: String, val packageName: String = "") : LaunchOutcome
+        data class LaunchFailed(val appLabel: String, val packageName: String = "") : LaunchOutcome
         data class NotInstalled(val spokenName: String) : LaunchOutcome
     }
 
@@ -183,7 +184,82 @@ object UniversalAppLauncher {
         "स्पॉटीफाई" to "spotify",
         "फेस बुक" to "facebook",
         "इंस्टा ग्राम" to "instagram",
-        "कैलक्युलेटर" to "calculator"
+        "कैलक्युलेटर" to "calculator",
+        "गणक" to "calculator",
+        "नक्शे" to "maps",
+        "मानचित्र" to "maps",
+        "गूगल मानचित्र" to "google maps",
+        "क्रोम ब्राउज़र" to "chrome",
+        "व्हाट्सएप्प" to "whatsapp",
+        "यूट्यूब ऐप" to "youtube",
+        "इंस्टाग्राम ऐप" to "instagram",
+        "सेटिंग ऐप" to "settings",
+        "जीमेल ऐप" to "gmail",
+        "गूगल फोटोज" to "photos"
+    )
+
+    /**
+     * Canonical Android package IDs for popular apps, verified strictly at runtime against the
+     * real PackageManager (never returned unless actually installed on the device).
+     */
+    internal val KNOWN_APP_PACKAGES: Map<String, List<String>> = mapOf(
+        "youtube" to listOf("com.google.android.youtube"),
+        "youtube music" to listOf("com.google.android.apps.youtube.music"),
+        "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
+        "whatsapp business" to listOf("com.whatsapp.w4b"),
+        "chrome" to listOf("com.android.chrome", "com.chrome.beta"),
+        "google chrome" to listOf("com.android.chrome", "com.chrome.beta"),
+        "browser" to listOf("com.android.chrome", "com.sec.android.app.sbrowser", "org.mozilla.firefox"),
+        "instagram" to listOf("com.instagram.android", "com.instagram.lite"),
+        "maps" to listOf("com.google.android.apps.maps", "com.google.android.apps.mapslite"),
+        "google maps" to listOf("com.google.android.apps.maps", "com.google.android.apps.mapslite"),
+        "calculator" to listOf(
+            "com.google.android.calculator",
+            "com.android.calculator2",
+            "com.sec.android.app.popupcalculator",
+            "com.miui.calculator",
+            "com.oneplus.calculator",
+            "com.coloros.calculator",
+            "com.oplus.calculator"
+        ),
+        "google calculator" to listOf("com.google.android.calculator"),
+        "settings" to listOf("com.android.settings"),
+        "play store" to listOf("com.android.vending"),
+        "google play" to listOf("com.android.vending"),
+        "google play store" to listOf("com.android.vending"),
+        "gmail" to listOf("com.google.android.gm"),
+        "photos" to listOf("com.google.android.apps.photos"),
+        "gallery" to listOf("com.google.android.apps.photos", "com.android.gallery3d", "com.miui.gallery"),
+        "camera" to listOf("com.android.camera2", "com.sec.android.app.camera"),
+        "phone" to listOf("com.google.android.dialer", "com.android.dialer", "com.samsung.android.dialer"),
+        "messages" to listOf("com.google.android.apps.messaging", "com.android.mms", "com.samsung.android.messaging"),
+        "contacts" to listOf("com.google.android.contacts", "com.android.contacts"),
+        "calendar" to listOf("com.google.android.calendar"),
+        "clock" to listOf("com.google.android.deskclock", "com.android.deskclock"),
+        "drive" to listOf("com.google.android.apps.docs"),
+        "files" to listOf("com.google.android.apps.nbu.files", "com.android.documentsui"),
+        "facebook" to listOf("com.facebook.katana", "com.facebook.lite"),
+        "messenger" to listOf("com.facebook.orca"),
+        "telegram" to listOf("org.telegram.messenger"),
+        "spotify" to listOf("com.spotify.music"),
+        "snapchat" to listOf("com.snapchat.android"),
+        "twitter" to listOf("com.twitter.android"),
+        "x" to listOf("com.twitter.android"),
+        "linkedin" to listOf("com.linkedin.android"),
+        "netflix" to listOf("com.netflix.mediaclient"),
+        "amazon" to listOf("in.amazon.mShop.android.shopping"),
+        "flipkart" to listOf("com.flipkart.android"),
+        "phonepe" to listOf("com.phonepe.app"),
+        "paytm" to listOf("net.one97.paytm"),
+        "google pay" to listOf("com.google.android.apps.nbu.paisa.user"),
+        "zomato" to listOf("com.application.zomato"),
+        "swiggy" to listOf("in.swiggy.android"),
+        "blinkit" to listOf("com.grofers.customerapp"),
+        "zepto" to listOf("com.zeptoconsumerapp"),
+        "canva" to listOf("com.canva.editor"),
+        "truecaller" to listOf("com.truecaller"),
+        "hotstar" to listOf("in.startv.hotstar"),
+        "jiocinema" to listOf("com.jio.media.ondemand")
     )
 
     private val REVERSE_ALIAS_GROUPS: Map<String, List<String>> by lazy {
@@ -223,6 +299,9 @@ object UniversalAppLauncher {
 
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val enabledResults = queryActivitiesCompat(pm, launcherIntent, 0)
+        val directBootFlags = PackageManager.MATCH_DIRECT_BOOT_AWARE or PackageManager.MATCH_DIRECT_BOOT_UNAWARE
+        val directBootResults = queryActivitiesCompat(pm, launcherIntent, directBootFlags)
+        val allLauncherResults = queryActivitiesCompat(pm, launcherIntent, PackageManager.MATCH_ALL)
         val disabledAwareResults = queryActivitiesCompat(
             pm,
             launcherIntent,
@@ -239,8 +318,8 @@ object UniversalAppLauncher {
             val key = "$pkg/$act"
             if (discovered.containsKey(key)) return
 
-            val activityLabel = safeLoadLabel(pm, ri)
-            val appLabel = safeLoadAppLabel(pm, ai.applicationInfo)
+            val activityLabel = cleanDisplayLabel(safeLoadLabel(pm, ri))
+            val appLabel = cleanDisplayLabel(safeLoadAppLabel(pm, ai.applicationInfo))
             val displayLabel = activityLabel.ifBlank { appLabel }.ifBlank { readablePackageTail(pkg) }
             val alternates = buildList {
                 if (activityLabel.isNotBlank()) add(activityLabel)
@@ -249,6 +328,7 @@ object UniversalAppLauncher {
                 }
                 val tail = readablePackageTail(pkg)
                 if (tail.isNotBlank()) add(tail)
+                canonicalAliasesForPackage(pkg).forEach { add(it) }
             }.distinct()
 
             val componentState = try {
@@ -278,11 +358,35 @@ object UniversalAppLauncher {
         }
 
         enabledResults.forEach { record(it, isLauncher = true) }
+        directBootResults.forEach { record(it, isLauncher = true) }
+        allLauncherResults.forEach { record(it, isLauncher = true) }
         disabledAwareResults.forEach { record(it, isLauncher = true) }
         infoResults.forEach { record(it, isLauncher = false) }
         discoverLauncherAppsProfiles(ctx, pm, discovered)
+        discoverCanonicalPackages(pm, discovered)
 
+        Log.d(TAG, "Discovered ${discovered.size} app entries via PackageManager/LauncherApps.")
         return discovered.values.toList()
+    }
+
+    private fun discoverCanonicalPackages(
+        pm: PackageManager,
+        discovered: LinkedHashMap<String, InstalledAppInfo>
+    ) {
+        val seenPackages = discovered.values.map { it.packageName }.toHashSet()
+        for ((canonicalName, pkgs) in KNOWN_APP_PACKAGES) {
+            for (pkg in pkgs) {
+                if (pkg in seenPackages) continue
+                val probed = probeInstalledPackageInfo(pm, pkg, canonicalName) ?: continue
+                seenPackages.add(pkg)
+                val key = if (probed.activityName.isNotBlank()) {
+                    "$pkg/${probed.activityName}"
+                } else {
+                    "$pkg/main"
+                }
+                discovered[key] = probed
+            }
+        }
     }
 
     private fun discoverLauncherAppsProfiles(
@@ -317,12 +421,14 @@ object UniversalAppLauncher {
                 val key = if (isPrimary) "$pkg/$act" else "$pkg/$act#${profile.hashCode()}"
                 if (discovered.containsKey(key)) continue
 
-                val label = try {
-                    info.label?.toString()?.trim().orEmpty()
-                } catch (_: Exception) {
-                    ""
-                }
-                val appLabel = safeLoadAppLabel(pm, info.applicationInfo)
+                val label = cleanDisplayLabel(
+                    try {
+                        info.label?.toString()?.trim().orEmpty()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                )
+                val appLabel = cleanDisplayLabel(safeLoadAppLabel(pm, info.applicationInfo))
                 val displayLabel = label.ifBlank { appLabel }.ifBlank { readablePackageTail(pkg) }
                 val alternates = buildList {
                     if (label.isNotBlank()) add(label)
@@ -331,6 +437,7 @@ object UniversalAppLauncher {
                     }
                     val tail = readablePackageTail(pkg)
                     if (tail.isNotBlank()) add(tail)
+                    canonicalAliasesForPackage(pkg).forEach { add(it) }
                 }.distinct()
 
                 val isEnabled = try {
@@ -378,28 +485,72 @@ object UniversalAppLauncher {
 
     fun resolveAndLaunch(ctx: Context, spokenRaw: String, isHindi: Boolean = true): LaunchOutcome {
         val cleaned = cleanSpokenAppName(spokenRaw)
-        if (cleaned.isBlank()) return LaunchOutcome.NotInstalled(spokenRaw.trim())
+        if (cleaned.isBlank()) {
+            Log.w(TAG, "resolveAndLaunch skipped blank query from raw='$spokenRaw'")
+            return LaunchOutcome.NotInstalled(spokenRaw.trim())
+        }
 
+        val pm = ctx.packageManager
         val installed = discoverLaunchableApps(ctx)
-        val decision = matchApps(cleaned, installed)
 
+        // Direct package ID match (e.g., user or automation passes "com.whatsapp")
+        if (cleaned.contains('.') && PACKAGE_NAME_REGEX.matches(cleaned)) {
+            val directMatch = installed.firstOrNull { it.packageName.equals(cleaned, ignoreCase = true) }
+                ?: probeInstalledPackageInfo(pm, cleaned, null)
+            if (directMatch != null) {
+                Log.i(TAG, "Direct package match resolved '$cleaned' -> ${directMatch.packageName}")
+                return launchInstalledApp(ctx, directMatch, isHindi)
+            }
+        }
+
+        val decision = matchApps(cleaned, installed)
         return when (decision) {
-            is MatchDecision.ExactOrBest -> launchInstalledApp(ctx, decision.app, isHindi)
-            is MatchDecision.Ambiguous -> LaunchOutcome.Ambiguous(
-                query = cleaned,
-                choices = decision.candidates.map {
-                    AppChoice(
-                        label = it.displayLabel,
-                        packageName = it.packageName,
-                        activityName = it.activityName,
-                        userHandle = it.userHandle
-                    )
-                }
-            )
+            is MatchDecision.ExactOrBest -> {
+                Log.i(
+                    TAG,
+                    "Matched '$cleaned' -> ${decision.app.displayLabel} (${decision.app.packageName}, enabled=${decision.app.isEnabled})"
+                )
+                launchInstalledApp(ctx, decision.app, isHindi)
+            }
+            is MatchDecision.Ambiguous -> {
+                Log.i(
+                    TAG,
+                    "Ambiguous match for '$cleaned': ${decision.candidates.joinToString { "${it.displayLabel}(${it.packageName})" }}"
+                )
+                LaunchOutcome.Ambiguous(
+                    query = cleaned,
+                    choices = decision.candidates.map {
+                        AppChoice(
+                            label = it.displayLabel,
+                            packageName = it.packageName,
+                            activityName = it.activityName,
+                            userHandle = it.userHandle
+                        )
+                    }
+                )
+            }
             MatchDecision.NoMatch -> {
-                val aliasTarget = HINDI_ENGLISH_ALIASES[cleaned.lowercase()] ?: cleaned.lowercase()
-                trySystemCategoryIntent(ctx, aliasTarget, cleaned, isHindi)
-                    ?: LaunchOutcome.NotInstalled(cleaned)
+                val aliasTarget = normalizeAliasTarget(cleaned)
+                val directPackageFallback = probeKnownPackageForQuery(pm, aliasTarget, cleaned)
+                if (directPackageFallback != null) {
+                    Log.i(
+                        TAG,
+                        "Canonical PackageManager fallback matched '$cleaned' -> ${directPackageFallback.displayLabel} (${directPackageFallback.packageName})"
+                    )
+                    return launchInstalledApp(ctx, directPackageFallback, isHindi)
+                }
+
+                val categoryResult = trySystemCategoryIntent(ctx, aliasTarget, cleaned, isHindi)
+                if (categoryResult != null) {
+                    Log.i(TAG, "System category fallback for '$cleaned' ('$aliasTarget') -> $categoryResult")
+                    return categoryResult
+                }
+
+                Log.w(
+                    TAG,
+                    "App '$cleaned' (alias='$aliasTarget') not found among ${installed.size} discovered apps."
+                )
+                LaunchOutcome.NotInstalled(cleaned)
             }
         }
     }
@@ -514,10 +665,12 @@ object UniversalAppLauncher {
                     else -> null
                 }
             }
+        val extraReverseAliases = vendorStripped.flatMap { REVERSE_ALIAS_GROUPS[it].orEmpty() }
         return (listOfNotNull(lower, withoutArticle, alias, transliterated) +
             diphthongVariants +
             vendorStripped +
-            reverseAliases)
+            reverseAliases +
+            extraReverseAliases)
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
@@ -773,19 +926,19 @@ object UniversalAppLauncher {
                 Intent.ACTION_VIEW,
                 ContactsContract.Contacts.CONTENT_URI
             )
-            "gallery", "photos" -> "Gallery" to Intent.makeMainSelectorActivity(
+            "gallery", "photos", "google photos" -> "Gallery" to Intent.makeMainSelectorActivity(
                 Intent.ACTION_MAIN,
                 Intent.CATEGORY_APP_GALLERY
             )
-            "calculator" -> "Calculator" to Intent.makeMainSelectorActivity(
+            "calculator", "google calculator" -> "Calculator" to Intent.makeMainSelectorActivity(
                 Intent.ACTION_MAIN,
                 Intent.CATEGORY_APP_CALCULATOR
             )
-            "maps" -> "Maps" to Intent.makeMainSelectorActivity(
+            "maps", "google maps", "map", "google map" -> "Maps" to Intent.makeMainSelectorActivity(
                 Intent.ACTION_MAIN,
                 Intent.CATEGORY_APP_MAPS
             )
-            "play store" -> "Play Store" to Intent.makeMainSelectorActivity(
+            "play store", "google play", "google play store", "playstore" -> "Play Store" to Intent.makeMainSelectorActivity(
                 Intent.ACTION_MAIN,
                 Intent.CATEGORY_APP_MARKET
             )
@@ -793,7 +946,7 @@ object UniversalAppLauncher {
                 Intent.ACTION_MAIN,
                 Intent.CATEGORY_APP_BROWSER
             )
-            "calendar" -> "Calendar" to Intent.makeMainSelectorActivity(
+            "calendar", "google calendar" -> "Calendar" to Intent.makeMainSelectorActivity(
                 Intent.ACTION_MAIN,
                 Intent.CATEGORY_APP_CALENDAR
             )
@@ -834,7 +987,7 @@ object UniversalAppLauncher {
                 isLockScreen = result.isLockScreen,
                 reasonDetail = result.reasonDetail
             )
-            PhoneActions.LaunchAttemptResult.Failed -> LaunchOutcome.LaunchFailed(label)
+            PhoneActions.LaunchAttemptResult.Failed -> LaunchOutcome.LaunchFailed(label, resolvedPkg)
         }
     }
 
@@ -854,6 +1007,135 @@ object UniversalAppLauncher {
         } catch (_: Exception) {
             null
         }
+
+    internal fun normalizeAliasTarget(cleanedQuery: String): String {
+        val lower = cleanedQuery.lowercase().trim()
+        return HINDI_ENGLISH_ALIASES[lower] ?: lower
+    }
+
+    internal fun findKnownPackageIds(spokenQuery: String): List<String> {
+        val cleaned = cleanSpokenAppName(spokenQuery)
+        if (cleaned.isBlank()) return emptyList()
+        val lower = cleaned.lowercase()
+        val alias = HINDI_ENGLISH_ALIASES[lower] ?: lower
+        val transliterated = if (hasDevanagari(lower)) devanagariToLatin(lower).lowercase() else null
+        val keys = listOfNotNull(lower, alias, transliterated).distinct()
+        val matches = LinkedHashSet<String>()
+        for (key in keys) {
+            KNOWN_APP_PACKAGES[key]?.let { matches.addAll(it) }
+        }
+        return matches.toList()
+    }
+
+    internal fun buildPlayStoreFallbackIntent(ctx: Context, spokenQuery: String): Intent? {
+        val cleaned = cleanSpokenAppName(spokenQuery)
+        if (cleaned.isBlank() || isLikelyNonAppSentence(cleaned)) return null
+        val pm = ctx.packageManager
+        val knownPkg = findKnownPackageIds(cleaned).firstOrNull()
+        val marketUri = if (knownPkg != null) {
+            Uri.parse("market://details?id=$knownPkg")
+        } else {
+            Uri.parse("market://search?q=${Uri.encode(cleaned)}&c=apps")
+        }
+        val vendingIntent = Intent(Intent.ACTION_VIEW, marketUri).setPackage("com.android.vending")
+        if (isIntentResolvable(pm, vendingIntent)) {
+            return vendingIntent
+        }
+        val genericMarketIntent = Intent(Intent.ACTION_VIEW, marketUri)
+        if (isIntentResolvable(pm, genericMarketIntent)) {
+            return genericMarketIntent
+        }
+        return null
+    }
+
+    internal fun buildAppDetailsSettingsIntent(ctx: Context, packageName: String): Intent? {
+        if (packageName.isBlank() || !packageName.contains('.')) return null
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null)
+        )
+        return intent.takeIf { isIntentResolvable(ctx.packageManager, it) }
+    }
+
+    private fun probeKnownPackageForQuery(
+        pm: PackageManager,
+        aliasTarget: String,
+        originalQuery: String
+    ): InstalledAppInfo? {
+        val candidatePackages = buildList {
+            KNOWN_APP_PACKAGES[aliasTarget]?.let { addAll(it) }
+            KNOWN_APP_PACKAGES[originalQuery.lowercase()]?.let { addAll(it) }
+        }.distinct()
+        if (candidatePackages.isEmpty()) return null
+
+        val foundApps = candidatePackages.mapNotNull { pkg ->
+            probeInstalledPackageInfo(pm, pkg, aliasTarget)
+        }
+        if (foundApps.isEmpty()) return null
+        return foundApps.firstOrNull { it.isEnabled && it.hasLauncherActivity }
+            ?: foundApps.firstOrNull { it.isEnabled }
+            ?: foundApps.first()
+    }
+
+    private fun probeInstalledPackageInfo(
+        pm: PackageManager,
+        pkg: String,
+        canonicalAlias: String?
+    ): InstalledAppInfo? {
+        val directLaunch = safeGetLaunchIntentForPackage(pm, pkg)
+        val scopedResolve = directLaunch?.let {
+            resolveActivityCompat(pm, it, PackageManager.MATCH_DEFAULT_ONLY)
+        } ?: queryActivitiesCompat(
+            pm,
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg),
+            PackageManager.MATCH_DISABLED_COMPONENTS
+        ).firstOrNull()
+        val appInfo = getApplicationInfoCompat(pm, pkg, PackageManager.MATCH_DISABLED_COMPONENTS)
+            ?: scopedResolve?.activityInfo?.applicationInfo
+        if (directLaunch == null && appInfo == null && scopedResolve == null) return null
+
+        val resolvedActivityName = directLaunch?.component?.className
+            ?: scopedResolve?.activityInfo?.name
+            .orEmpty()
+        val resolveLabel = scopedResolve?.let { cleanDisplayLabel(safeLoadLabel(pm, it)) }.orEmpty()
+        val appLabel = cleanDisplayLabel(safeLoadAppLabel(pm, appInfo))
+        val fallbackLabel = canonicalAlias
+            ?.split(' ')
+            ?.joinToString(" ") { w -> w.replaceFirstChar { it.uppercaseChar() } }
+            ?: readablePackageTail(pkg)
+        val displayLabel = resolveLabel.ifBlank { appLabel }.ifBlank { fallbackLabel }.ifBlank { pkg }
+        val alternates = buildList {
+            if (resolveLabel.isNotBlank()) add(resolveLabel)
+            if (appLabel.isNotBlank()) add(appLabel)
+            if (!canonicalAlias.isNullOrBlank()) add(canonicalAlias)
+            val tail = readablePackageTail(pkg)
+            if (tail.isNotBlank()) add(tail)
+            canonicalAliasesForPackage(pkg).forEach { add(it) }
+        }.distinct()
+        val isEnabled = (appInfo?.enabled ?: true) && (scopedResolve?.activityInfo?.enabled ?: true)
+        val hasLauncher = directLaunch != null ||
+            (resolvedActivityName.isNotBlank() && isEnabled)
+
+        return InstalledAppInfo(
+            packageName = pkg,
+            activityName = resolvedActivityName,
+            displayLabel = displayLabel,
+            alternateLabels = alternates,
+            isEnabled = isEnabled,
+            hasLauncherActivity = hasLauncher
+        )
+    }
+
+    private fun canonicalAliasesForPackage(pkg: String): List<String> =
+        KNOWN_APP_PACKAGES.entries
+            .filter { pkg in it.value }
+            .map { it.key }
+
+    internal fun cleanDisplayLabel(raw: String): String =
+        raw.replace(Regex("[\u200B\u200C\u200D\u200E\u200F\u2060\uFEFF]"), "")
+            .replace('\u00A0', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
 
     @Suppress("DEPRECATION")
     internal fun queryActivitiesCompat(
@@ -933,6 +1215,7 @@ object UniversalAppLauncher {
         return raw.replace('_', ' ').replace('-', ' ')
     }
 
+    private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$")
     private const val SCORE_EXACT = 1000
     private const val SCORE_COMPACT_EXACT = 920
     private const val SCORE_PHONETIC_EXACT = 850

@@ -458,6 +458,7 @@ internal fun MaxScreen(useLive2D: Boolean = USE_LIVE2D) {
                             uiState = state,
                             onUpdatePersonalization = { MaxController.updatePersonalization(it) },
                             onUpdateUserIdentity = { MaxController.updateUserIdentity(it) },
+                            onResetUserIdentity = { MaxController.resetUserIdentityProfile() },
                             onToggleLanguage = { MaxController.toggleLanguage() },
                             onOpenPersonalityRgb = { MaxController.openPersonalityRgbSheet() },
                             onOpenVoiceSettings = { showVoiceSettings = true },

@@ -133,13 +133,17 @@ class AppLaunchManagerTest {
         shadowOf(ctx).clearNextStartedActivities()
 
         val testCommands = listOf(
-            "MAX YouTube खोलो" to "com.google.android.youtube",
-            "MAX Chrome खोलो" to "com.android.chrome",
-            "MAX WhatsApp खोलें" to "com.whatsapp",
-            "kholo Instagram" to "com.instagram.android",
-            "MAX Calculator खोलो" to "com.google.android.calculator",
-            "MAX Maps खोलो" to "com.google.android.apps.maps",
-            "MAX Settings खोलो" to "com.android.settings",
+            "YouTube खोलो." to "com.google.android.youtube",
+            "WhatsApp खोलो." to "com.whatsapp",
+            "Chrome open karo." to "com.android.chrome",
+            "Instagram खोल दो." to "com.instagram.android",
+            "Calculator खोलो." to "com.google.android.calculator",
+            "Google Maps खोलो." to "com.google.android.apps.maps",
+            "Settings खोलो." to "com.android.settings",
+            "Open YouTube" to "com.google.android.youtube",
+            "Open WhatsApp" to "com.whatsapp",
+            "Open Chrome" to "com.android.chrome",
+            "Can you open YouTube?" to "com.google.android.youtube",
             "Launch Notion" to "notion.id",
             "open karo Spotify" to null // Not installed -> handled locally without Gemini
         )
@@ -345,6 +349,7 @@ class AppLaunchManagerTest {
         assertTrue(disabled is CommandRouter.CommandOutcome.Handled)
         assertEquals(HaruState.SAD, (disabled as CommandRouter.CommandOutcome.Handled).emotion)
         assertTrue((disabled).reply.contains("disabled"))
+        assertEquals("com.example.disabled", disabled.disabledPackageName)
 
         foreground.pause().stop().destroy()
     }

@@ -65,6 +65,14 @@ jobs:
         with:
           cache-provider: basic
 
+      - name: Cache Robolectric Android SDK artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-m2-${{ hashFiles('app/build.gradle.kts', 'app/src/test/**/*.kt', 'gradle.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-m2-
+
       - name: Verify Gradle Wrapper and permissions
         run: |
           test -f gradlew
@@ -138,14 +146,68 @@ jobs:
           PY
 
       - name: Verify Android 15 (API 35) Gradle compatibility
+        shell: bash
         run: |
-          ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin :app:compileDebugJavaWithJavac :app:processDebugMainManifest :app:testDebugUnitTest \
+          set -euo pipefail
+          ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin :app:compileDebugJavaWithJavac :app:processDebugMainManifest \
             -Pmax.compileSdk=35 --no-daemon --max-workers=2 --stacktrace
 
+          max_attempts=3
+          attempt=1
+          delay=15
+          while true; do
+            log_file="$(mktemp)"
+            set +e
+            ./gradlew :app:testDebugUnitTest -Pmax.compileSdk=35 --no-daemon --max-workers=2 --stacktrace 2>&1 | tee "$log_file"
+            status=${PIPESTATUS[0]}
+            set -e
+            if [ "$status" -eq 0 ]; then
+              rm -f "$log_file"
+              break
+            fi
+            if grep -qE "429|Too Many Requests|Error transferring|SocketTimeoutException|Connection reset|android-all-instrumented" "$log_file" && [ "$attempt" -lt "$max_attempts" ]; then
+              echo "::warning::Transient Robolectric/Maven Central download error on API 35 test attempt $attempt/$max_attempts; retrying in ${delay}s..."
+              rm -f "$log_file"
+              sleep "$delay"
+              delay=$((delay * 2))
+              attempt=$((attempt + 1))
+              continue
+            fi
+            rm -f "$log_file"
+            exit "$status"
+          done
+
       - name: Verify Android 16 (API 36) Gradle compatibility & run unit tests
+        shell: bash
         run: |
-          ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin :app:compileDebugJavaWithJavac :app:processDebugMainManifest :app:testDebugUnitTest \
+          set -euo pipefail
+          ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin :app:compileDebugJavaWithJavac :app:processDebugMainManifest \
             --no-daemon --max-workers=2 --stacktrace
+
+          max_attempts=3
+          attempt=1
+          delay=15
+          while true; do
+            log_file="$(mktemp)"
+            set +e
+            ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 --stacktrace 2>&1 | tee "$log_file"
+            status=${PIPESTATUS[0]}
+            set -e
+            if [ "$status" -eq 0 ]; then
+              rm -f "$log_file"
+              break
+            fi
+            if grep -qE "429|Too Many Requests|Error transferring|SocketTimeoutException|Connection reset|android-all-instrumented" "$log_file" && [ "$attempt" -lt "$max_attempts" ]; then
+              echo "::warning::Transient Robolectric/Maven Central download error on API 36 test attempt $attempt/$max_attempts; retrying in ${delay}s..."
+              rm -f "$log_file"
+              sleep "$delay"
+              delay=$((delay * 2))
+              attempt=$((attempt + 1))
+              continue
+            fi
+            rm -f "$log_file"
+            exit "$status"
+          done
 
       - name: Upload Unit Test Reports on Failure
         if: failure()

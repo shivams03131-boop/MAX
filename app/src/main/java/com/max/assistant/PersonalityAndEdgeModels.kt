@@ -76,21 +76,32 @@ enum class PersonalityMode(
         """.trimIndent()
     }
 
-    fun greetingLine(isHindi: Boolean): String = when (this) {
-        SWEET_AND_CARING -> if (isHindi) {
-            "हाय! मैं मैक्स हूँ। उम्मीद है आपका दिन अच्छा जा रहा है—बताइए, मैं आपकी क्या मदद करूँ?"
+    fun greetingLine(
+        isHindi: Boolean,
+        assistantName: String = UserIdentityStore.DEFAULT_ASSISTANT_NAME
+    ): String {
+        val safeName = assistantName.trim().ifBlank { UserIdentityStore.DEFAULT_ASSISTANT_NAME }
+        val hiName = if (safeName.equals(UserIdentityStore.DEFAULT_ASSISTANT_NAME, ignoreCase = true)) {
+            "मैक्स"
         } else {
-            "Hi there! I'm MAX. Hope you're having a lovely day—how can I help you?"
+            safeName
         }
-        CALM_AND_SUPPORTIVE -> if (isHindi) {
-            "नमस्ते, मैं मैक्स हूँ। आराम से बताइए, आज मैं किस काम में आपकी सहायता कर सकती हूँ?"
-        } else {
-            "Hello, I'm MAX. Take your time and let me know how I can support you today."
-        }
-        BEST_FRIEND -> if (isHindi) {
-            "अरे हाय! मैं मैक्स हूँ। क्या हाल है दोस्त? बताओ आज क्या काम निपटाएं!"
-        } else {
-            "Hey! I'm MAX. Good to see you—what are we getting done together today?"
+        return when (this) {
+            SWEET_AND_CARING -> if (isHindi) {
+                "हाय! मैं $hiName हूँ। उम्मीद है आपका दिन अच्छा जा रहा है—बताइए, मैं आपकी क्या मदद कर सकती हूँ?"
+            } else {
+                "Hi there! I'm $safeName. Hope you're having a lovely day—how can I help you?"
+            }
+            CALM_AND_SUPPORTIVE -> if (isHindi) {
+                "नमस्ते, मैं $hiName हूँ। आराम से बताइए, आज मैं किस काम में आपकी सहायता कर सकती हूँ?"
+            } else {
+                "Hello, I'm $safeName. Take your time and let me know how I can support you today."
+            }
+            BEST_FRIEND -> if (isHindi) {
+                "अरे हाय! मैं $hiName हूँ। क्या हाल है दोस्त? बताओ आज क्या काम निपटाएं!"
+            } else {
+                "Hey! I'm $safeName. Good to see you—what are we getting done together today?"
+            }
         }
     }
 }
@@ -350,6 +361,82 @@ class MaxPreferenceStore(ctx: Context) {
         prefs.edit().putBoolean(KEY_BG_LISTENING_ENABLED, enabled).apply()
     }
 
+    fun loadAssistantName(): String =
+        prefs.getString(KEY_ASSISTANT_NAME, UserIdentityStore.DEFAULT_ASSISTANT_NAME)
+            ?.trim()
+            ?.ifBlank { UserIdentityStore.DEFAULT_ASSISTANT_NAME }
+            ?: UserIdentityStore.DEFAULT_ASSISTANT_NAME
+
+    fun saveAssistantName(name: String): String {
+        val safe = UserIdentityStore.sanitizeAssistantName(name)
+        prefs.edit().putString(KEY_ASSISTANT_NAME, safe).commit()
+        return safe
+    }
+
+    fun saveUserProfileSnapshot(profile: UserIdentityStore.UserIdentityProfile) {
+        val safe = profile.sanitized()
+        prefs.edit()
+            .putString(KEY_PROFILE_FULL_NAME, safe.fullName)
+            .putString(KEY_PROFILE_PREFERRED_NAME, safe.preferredName)
+            .putString(KEY_PROFILE_NICKNAME, safe.nickname)
+            .putString(KEY_PROFILE_PRONUNCIATION, safe.pronunciation)
+            .putString(KEY_ASSISTANT_NAME, safe.resolvedAssistantName())
+            .putString(KEY_PROFILE_LANG, safe.languagePreference.name)
+            .putString(KEY_PROFILE_ADDRESS_MODE, safe.addressMode.name)
+            .putBoolean(KEY_PROFILE_CONFIRMED, safe.confirmedName)
+            .putString(KEY_PROFILE_SAVED_NAMES, safe.savedNames.joinToString("|"))
+            .putLong(KEY_PROFILE_UPDATED_AT, safe.updatedAtMs)
+            .commit()
+    }
+
+    fun loadUserProfileSnapshot(): UserIdentityStore.UserIdentityProfile? {
+        val fullName = prefs.getString(KEY_PROFILE_FULL_NAME, null)
+        val prefName = prefs.getString(KEY_PROFILE_PREFERRED_NAME, null)
+        val nick = prefs.getString(KEY_PROFILE_NICKNAME, null)
+        val assistant = prefs.getString(KEY_ASSISTANT_NAME, null)
+        if (fullName == null && prefName == null && nick == null && assistant == null) {
+            return null
+        }
+        val lang = UserIdentityStore.LanguagePreference.entries.firstOrNull {
+            it.name == prefs.getString(KEY_PROFILE_LANG, "")
+        } ?: UserIdentityStore.LanguagePreference.AUTO
+        val addr = UserIdentityStore.AddressMode.entries.firstOrNull {
+            it.name == prefs.getString(KEY_PROFILE_ADDRESS_MODE, "")
+        } ?: UserIdentityStore.AddressMode.PREFERRED_NAME
+        val savedNames = prefs.getString(KEY_PROFILE_SAVED_NAMES, "")
+            ?.split("|")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        return UserIdentityStore.UserIdentityProfile(
+            fullName = fullName.orEmpty(),
+            preferredName = prefName.orEmpty(),
+            nickname = nick.orEmpty(),
+            pronunciation = prefs.getString(KEY_PROFILE_PRONUNCIATION, "").orEmpty(),
+            assistantName = assistant ?: UserIdentityStore.DEFAULT_ASSISTANT_NAME,
+            languagePreference = lang,
+            addressMode = addr,
+            confirmedName = prefs.getBoolean(KEY_PROFILE_CONFIRMED, false),
+            savedNames = savedNames,
+            updatedAtMs = prefs.getLong(KEY_PROFILE_UPDATED_AT, 0L)
+        ).sanitized()
+    }
+
+    fun clearUserProfileSnapshot() {
+        prefs.edit()
+            .remove(KEY_PROFILE_FULL_NAME)
+            .remove(KEY_PROFILE_PREFERRED_NAME)
+            .remove(KEY_PROFILE_NICKNAME)
+            .remove(KEY_PROFILE_PRONUNCIATION)
+            .remove(KEY_ASSISTANT_NAME)
+            .remove(KEY_PROFILE_LANG)
+            .remove(KEY_PROFILE_ADDRESS_MODE)
+            .remove(KEY_PROFILE_CONFIRMED)
+            .remove(KEY_PROFILE_SAVED_NAMES)
+            .remove(KEY_PROFILE_UPDATED_AT)
+            .commit()
+    }
+
     companion object {
         const val PREFS_NAME = "max_assistant_prefs"
         private const val KEY_PERSONALITY = "personality_mode"
@@ -367,5 +454,15 @@ class MaxPreferenceStore(ctx: Context) {
         private const val KEY_LOW_BATTERY_PCT = "low_battery_alert_pct"
         private const val KEY_INCOMING_CALL_ANNOUNCEMENTS = "incoming_call_announcements_enabled"
         private const val KEY_BG_LISTENING_ENABLED = "background_listening_enabled"
+        private const val KEY_ASSISTANT_NAME = "assistant_name"
+        private const val KEY_PROFILE_FULL_NAME = "profile_full_name"
+        private const val KEY_PROFILE_PREFERRED_NAME = "profile_preferred_name"
+        private const val KEY_PROFILE_NICKNAME = "profile_nickname"
+        private const val KEY_PROFILE_PRONUNCIATION = "profile_pronunciation"
+        private const val KEY_PROFILE_LANG = "profile_lang"
+        private const val KEY_PROFILE_ADDRESS_MODE = "profile_address_mode"
+        private const val KEY_PROFILE_CONFIRMED = "profile_confirmed"
+        private const val KEY_PROFILE_SAVED_NAMES = "profile_saved_names"
+        private const val KEY_PROFILE_UPDATED_AT = "profile_updated_at"
     }
 }

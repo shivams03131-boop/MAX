@@ -128,4 +128,8 @@
     <string name="rgb_preview_active">%1$s थीम · सक्रिय प्रीव्यू</string>
     <string name="rgb_preview_off">RGB एज लाइटिंग बंद है</string>
     <string name="btn_open_personality_rgb">पर्सनैलिटी और RGB लाइटिंग खोलें</string>
+    <string name="btn_open_play_store">Play Store में देखें</string>
+    <string name="play_store_fallback_desc">\"%1$s\" इंस्टॉल नहीं मिला। चाहें तो Play Store पर खोजें:</string>
+    <string name="btn_open_app_info">App Info खोलें</string>
+    <string name="disabled_app_info_desc">यह ऐप फ़ोन में बंद (disabled) है। आप App Info से इसे चालू कर सकते हैं:</string>
 </resources>
